@@ -95,7 +95,7 @@ def test_invalid_antiderivatives(candidate: sp.Basic, integrand: sp.Basic) -> No
 
 def test_stage2_numeric_spotcheck_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     # Force Stage 1 to be inconclusive so Stage 2 numeric fallback is exercised directly.
-    monkeypatch.setattr(verifier, "_is_symbolic_zero", lambda _delta: (False, False))
+    monkeypatch.setattr(verifier, "_is_symbolic_zero", lambda *_args: (False, False))
 
     assert verify_antiderivative(sp.sin(X) ** 2, sp.sin(2 * X), var=X) is True
     assert verify_antiderivative(-sp.cos(2 * X) / 2, sp.sin(2 * X), var=X) is True

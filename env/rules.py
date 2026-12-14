@@ -333,7 +333,11 @@ def _apply_ibp(
 
     candidate_splits: list[tuple[sp.Basic, sp.Basic]] = []
     if len(factors) == 1:
-        if not swap and _integrate_direct(factors[0], var) is None:
+        if (
+            not swap
+            and factors[0].has(sp.log, sp.atan, sp.asin, sp.acos)
+            and _integrate_direct(factors[0], var) is None
+        ):
             candidate_splits.append((const * factors[0], sp.Integer(1)))
     else:
         if swap:

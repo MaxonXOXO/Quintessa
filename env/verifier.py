@@ -24,13 +24,24 @@ def _has_invalid_nodes(expr: sp.Basic) -> bool:
     return bool(expr.has(*_INVALID_NODES))
 
 
-def _is_symbolic_zero(delta: sp.Basic) -> tuple[bool, bool]:
+def _has_composite_sign(expr: sp.Basic, eval_var: sp.Symbol) -> bool:
+    """Return True if expr has sign(u) for a non-atomic u (from diff(Abs(u)))."""
+    return any(
+        isinstance(node, sp.sign) and node.args[0] != eval_var
+        for node in sp.preorder_traversal(expr)
+    )
+
+
+def _is_symbolic_zero(delta: sp.Basic, eval_var: sp.Symbol) -> tuple[bool, bool]:
     """Check whether delta simplifies symbolically to 0 or a non-zero constant.
 
     Returns (is_zero, is_definite_nonzero).
     """
     if delta == 0:
         return True, False
+
+    if _has_composite_sign(delta, eval_var):
+        return False, False
 
     if delta.has(sp.tan) and sp.trigsimp(sp.cancel(delta.rewrite(sp.cos))) == 0:
         return True, False
@@ -49,9 +60,6 @@ def _is_symbolic_zero(delta: sp.Basic) -> tuple[bool, bool]:
         and simplified.is_zero is False
     ):
         return False, True
-
-    if sp.simplify(sp.expand_trig(delta)) == 0:
-        return True, False
 
     return False, False
 
@@ -154,7 +162,7 @@ def verify_antiderivative(
 
     # Stage 1: Exact symbolic check
     delta = diff_expr - eval_integ
-    is_zero, is_definite_nonzero = _is_symbolic_zero(delta)
+    is_zero, is_definite_nonzero = _is_symbolic_zero(delta, eval_var)
     if is_zero:
         return True
     if is_definite_nonzero:
