@@ -32,6 +32,13 @@ def _is_symbolic_zero(delta: sp.Basic) -> tuple[bool, bool]:
     if delta == 0:
         return True, False
 
+    if delta.has(sp.tan) and sp.trigsimp(sp.cancel(delta.rewrite(sp.cos))) == 0:
+        return True, False
+
+    for simp_fn in (sp.trigsimp, sp.powsimp):
+        if simp_fn(delta) == 0:
+            return True, False
+
     simplified = sp.simplify(delta)
     if simplified == 0:
         return True, False
@@ -42,10 +49,6 @@ def _is_symbolic_zero(delta: sp.Basic) -> tuple[bool, bool]:
         and simplified.is_zero is False
     ):
         return False, True
-
-    for simp_fn in (sp.trigsimp, sp.powsimp):
-        if simp_fn(delta) == 0:
-            return True, False
 
     if sp.simplify(sp.expand_trig(delta)) == 0:
         return True, False

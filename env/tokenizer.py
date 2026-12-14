@@ -161,6 +161,11 @@ class NodeRef:
     expr: sp.Basic
     path: tuple[int, ...]
 
+    @property
+    def ast_path(self) -> tuple[int, ...]:
+        """Alias for path used by rules and MCTS action addressing."""
+        return self.path
+
 
 @dataclass(frozen=True)
 class TokenizedAST:
