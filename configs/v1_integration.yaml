@@ -1,0 +1,28 @@
+model:
+  vocab_size: 39
+  num_rules: 18
+  d_model: 256
+  n_heads: 8
+  n_layers: 6
+  d_ff: 1024
+  max_seq_len: 128
+  max_depth: 32
+  dropout: 0.1
+
+training:
+  batch_size: 64
+  lr: 3.0e-4
+  weight_decay: 1.0e-2
+  score_loss_weight: 1.0
+  value_discount: 0.9
+  grad_clip: 1.0
+
+search:
+  num_simulations: 64
+  c_puct: 1.5
+  max_steps: 32
+
+curriculum:
+  tiers: [1, 2, 3]
+  bfs_max_depth: 5
+  bfs_max_expansions: 120
