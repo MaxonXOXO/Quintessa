@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sym-reasoner"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.2",
+    "sympy>=1.13",
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "tqdm>=4.66",
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["env*", "data*", "model*", "search*"]
