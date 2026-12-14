@@ -15,6 +15,7 @@ _SPOTCHECK_INTERVALS: tuple[tuple[float, float], ...] = (
     (0.15, 2.0),
     (2.0, 10.0),
 )
+_PARAM_RANGE: tuple[float, float] = (2.5, 10.0)
 _POINTS_PER_INTERVAL = 6
 _MIN_FINITE_POINTS = 8
 
@@ -86,14 +87,16 @@ def _numeric_spot_check(
     integrand: sp.Basic,
     eval_var: sp.Symbol,
 ) -> bool:
-    """Deterministic seeded NumPy spot-check across positive and negative intervals."""
-    extra_symbols = (diff_expr.free_symbols | integrand.free_symbols) - {eval_var}
-    if extra_symbols:
-        return False
+    """Deterministic seeded NumPy spot-check across var and any symbolic parameters."""
+    extra_params = sorted(
+        (diff_expr.free_symbols | integrand.free_symbols) - {eval_var},
+        key=lambda sym: sym.name,
+    )
+    lambdify_args = [eval_var, *extra_params]
 
     try:
-        f_diff = sp.lambdify(eval_var, diff_expr, modules=["numpy"])
-        f_integ = sp.lambdify(eval_var, integrand, modules=["numpy"])
+        f_diff = sp.lambdify(lambdify_args, diff_expr, modules=["numpy"])
+        f_integ = sp.lambdify(lambdify_args, integrand, modules=["numpy"])
     except Exception:
         return False
 
@@ -104,15 +107,29 @@ def _numeric_spot_check(
             for low, high in _SPOTCHECK_INTERVALS
         ]
     )
+    param_matrix = (
+        rng.uniform(
+            _PARAM_RANGE[0],
+            _PARAM_RANGE[1],
+            size=(len(test_points), len(extra_params)),
+        )
+        if extra_params
+        else None
+    )
 
     diff_vals: list[float] = []
     integ_vals: list[float] = []
     with np.errstate(all="ignore"):
-        for pt in test_points:
+        for idx, pt in enumerate(test_points):
             x_val = np.float64(pt)
+            param_vals = (
+                [np.float64(v) for v in param_matrix[idx]]
+                if param_matrix is not None
+                else []
+            )
             try:
-                raw_d = f_diff(x_val)
-                raw_i = f_integ(x_val)
+                raw_d = f_diff(x_val, *param_vals)
+                raw_i = f_integ(x_val, *param_vals)
             except (ZeroDivisionError, ValueError, TypeError, OverflowError):
                 continue
 
@@ -167,6 +184,30 @@ def verify_antiderivative(
         return True
     if is_definite_nonzero:
         return False
+
+    # Retry Stage 1 with positive real assumptions on parameters when Abs/sqrt/Pow blocks simplification
+    extra_params = sorted(
+        (eval_cand.free_symbols | eval_integ.free_symbols) - {eval_var},
+        key=lambda sym: sym.name,
+    )
+    if extra_params and (
+        eval_cand.has(sp.Abs, sp.Pow) or eval_integ.has(sp.Abs, sp.Pow)
+    ):
+        pos_var = sp.Symbol(target_var.name, real=True, nonzero=True)
+        pos_subs = [(eval_var, pos_var)] + [
+            (sym, sp.Symbol(sym.name, real=True, positive=True)) for sym in extra_params
+        ]
+        pos_cand = eval_cand.subs(pos_subs)
+        pos_integ = eval_integ.subs(pos_subs)
+        pos_diff = sp.diff(pos_cand, pos_var)
+        if not _has_invalid_nodes(pos_diff):
+            is_zero, is_definite_nonzero = _is_symbolic_zero(
+                pos_diff - pos_integ, pos_var
+            )
+            if is_zero:
+                return True
+            if is_definite_nonzero:
+                return False
 
     # Stage 2: Deterministic numeric spot-check fallback
     return _numeric_spot_check(diff_expr, eval_integ, eval_var)

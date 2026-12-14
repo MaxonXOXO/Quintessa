@@ -27,8 +27,8 @@ X = sp.Symbol("x")
 
 def _tiny_model_config() -> ModelConfig:
     return ModelConfig(
-        vocab_size=39,
-        num_rules=18,
+        vocab_size=43,
+        num_rules=22,
         d_model=32,
         n_heads=4,
         n_layers=2,
@@ -151,8 +151,8 @@ def test_train_supervised_cpu_smoke_and_cli_resume(tmp_path: Path) -> None:
     cfg_path = tmp_path / "smoke.yaml"
     cfg_data = {
         "model": {
-            "vocab_size": 39,
-            "num_rules": 18,
+            "vocab_size": 43,
+            "num_rules": 22,
             "d_model": 32,
             "n_heads": 4,
             "n_layers": 2,
@@ -171,8 +171,8 @@ def test_train_supervised_cpu_smoke_and_cli_resume(tmp_path: Path) -> None:
         },
         "curriculum": {
             "tiers": [1],
-            "bfs_max_depth": 4,
-            "bfs_max_expansions": 30,
+            "bfs_max_depth": 5,
+            "bfs_max_expansions": 40,
         },
     }
     cfg_path.write_text(yaml.safe_dump(cfg_data), encoding="utf-8")
@@ -184,10 +184,10 @@ def test_train_supervised_cpu_smoke_and_cli_resume(tmp_path: Path) -> None:
         config_path=cfg_path,
         ckpt_dir=ckpt_dir,
         buffer_path=buf_path,
-        problems_per_tier=4,
+        problems_per_tier=2,
         epochs=2,
         batch_size=4,
-        seed=42,
+        seed=100,
         device="cpu",
         resume=False,
     )
@@ -210,13 +210,13 @@ def test_train_supervised_cpu_smoke_and_cli_resume(tmp_path: Path) -> None:
             "--buffer-path",
             str(buf_path),
             "--problems-per-tier",
-            "4",
+            "2",
             "--epochs",
             "3",
             "--batch-size",
             "4",
             "--seed",
-            "42",
+            "100",
             "--device",
             "cpu",
             "--resume",

@@ -16,6 +16,7 @@ from model.heads import QuintessaSystemOne, SystemOneOutput, masked_choice_probs
 from model.transformer import ModelConfig
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "configs" / "v1_integration.yaml"
+V2_CONFIG_PATH = Path(__file__).resolve().parent.parent / "configs" / "v2_integration.yaml"
 X = sp.Symbol("x")
 
 
@@ -60,6 +61,13 @@ def test_config_loading_and_parameter_count() -> None:
     model = QuintessaSystemOne(cfg)
     n_params = model.count_parameters()
     assert 4_000_000 <= n_params <= 6_000_000
+
+    v2_cfg = ModelConfig.from_yaml(V2_CONFIG_PATH)
+    assert v2_cfg.vocab_size == 43
+    assert v2_cfg.num_rules == 22
+    assert v2_cfg.max_seq_len == 160
+    v2_model = QuintessaSystemOne(v2_cfg)
+    assert 4_000_000 <= v2_model.count_parameters() <= 6_000_000
 
 
 def test_forward_shapes_bounds_and_padding_invariance() -> None:

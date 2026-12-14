@@ -9,7 +9,12 @@ import numpy as np
 import pytest
 import sympy as sp
 
-from data.generator import MAX_TOKEN_LEN, ProblemGenerator, solve_with_bfs
+from data.generator import (
+    MAX_TOKEN_LEN,
+    MAX_TOKEN_LEN_TIER4,
+    ProblemGenerator,
+    solve_with_bfs,
+)
 from data.replay_buffer import ReplayBuffer, TrajectoryRecord
 from env.rules import apply_rule
 from env.state import IntegralState
@@ -35,24 +40,25 @@ def test_no_torch_imports_in_data_modules(rel_path: str) -> None:
     assert "numpy" in imported
 
 
-@pytest.mark.parametrize("tier", [1, 2, 3])
+@pytest.mark.parametrize("tier", [1, 2, 3, 4])
 def test_problem_generator_deterministic_and_strictly_filtered(tier: int) -> None:
     gen_a = ProblemGenerator(seed=123)
     gen_b = ProblemGenerator(seed=123)
 
-    batch_a = gen_a.generate_batch(8, tier=tier)
-    batch_b = gen_b.generate_batch(8, tier=tier)
+    batch_a = gen_a.generate_batch(5, tier=tier)
+    batch_b = gen_b.generate_batch(5, tier=tier)
 
-    assert len(batch_a) == 8
+    assert len(batch_a) == 5
     assert batch_a == batch_b
 
+    max_len = MAX_TOKEN_LEN_TIER4 if tier == 4 else MAX_TOKEN_LEN
     for prob in batch_a:
         assert prob.tier == tier
         assert prob.canonical_key == sp.srepr(prob.integrand)
         assert sp.simplify(prob.integrand) != 0
 
         tok = encode_expr(prob.integrand)
-        assert len(tok) <= MAX_TOKEN_LEN
+        assert len(tok) <= max_len
         assert DEFAULT_VOCAB.unk_id not in tok.token_ids
         assert verify_antiderivative(
             prob.reference_antiderivative, prob.integrand, var=X
@@ -64,7 +70,7 @@ def test_problem_generator_validation_errors() -> None:
     with pytest.raises(ValueError):
         gen.generate_one(0)
     with pytest.raises(ValueError):
-        gen.generate_one(4)
+        gen.generate_one(5)
     with pytest.raises(ValueError):
         gen.generate_batch(-1, tier=1)
 

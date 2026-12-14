@@ -148,13 +148,19 @@ class QuintessaSystemOne(nn.Module):
         ).unsqueeze(0)
         attention_mask = torch.ones((1, seq_len), dtype=torch.bool, device=device)
 
+        filtered_actions = [
+            (ast_path, RuleID(int(rule_id)))
+            for ast_path, rule_id in actions
+            if 0 <= int(rule_id) < self.config.num_rules
+        ]
+
         legal_mask = torch.zeros(
             (1, seq_len, self.config.num_rules), dtype=torch.bool, device=device
         )
-        for ast_path, rule_id in actions:
+        for ast_path, rid in filtered_actions:
             pos = path_to_pos.get(ast_path)
             if pos is not None:
-                legal_mask[0, pos, int(rule_id)] = True
+                legal_mask[0, pos, int(rid)] = True
 
         was_training = self.training
         self.eval()
@@ -171,13 +177,12 @@ class QuintessaSystemOne(nn.Module):
             self.train(was_training)
 
         score_val = float(out.score[0].item())
-        if not actions:
+        if not filtered_actions:
             return {}, score_val
 
         probs_2d = out.choice_probs[0].view(seq_len, self.config.num_rules).detach().cpu()
         action_probs: dict[tuple[tuple[int, ...], RuleID], float] = {}
-        for ast_path, rule_id in actions:
-            rid = RuleID(int(rule_id))
+        for ast_path, rid in filtered_actions:
             pos = path_to_pos.get(ast_path)
             prob = float(probs_2d[pos, int(rid)].item()) if pos is not None else 0.0
             action_probs[(ast_path, rid)] = prob

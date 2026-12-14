@@ -79,7 +79,7 @@ def test_vocab_is_deterministic_and_complete() -> None:
     v1 = TokenVocab()
     v2 = TokenVocab()
     assert v1.tokens == v2.tokens
-    assert len(v1) == 39
+    assert len(v1) == 43
 
     for special in (PAD_TOKEN, CLS_TOKEN, UNK_TOKEN, INT_POS_TOKEN, INT_NEG_TOKEN):
         assert special in v1.tokens
@@ -94,8 +94,25 @@ def test_vocab_is_deterministic_and_complete() -> None:
         assert not v1.is_special(tid)
         assert not v1.is_operator(tid)
 
-    assert v1.token_to_id("x") != v1.unk_id
-    for op in ("Add", "Mul", "Pow", "Rational", "Integral", "Tuple", "sin", "cos", "tan", "exp", "log", "Abs"):
+    for sym in ("x", "p0", "p1"):
+        assert sym in v1.tokens
+        assert v1.token_to_id(sym) != v1.unk_id
+    for op in (
+        "Add",
+        "Mul",
+        "Pow",
+        "Rational",
+        "Integral",
+        "Tuple",
+        "sin",
+        "cos",
+        "tan",
+        "exp",
+        "log",
+        "Abs",
+        "atan",
+        "asin",
+    ):
         assert op in v1.tokens
         assert v1.is_operator(op)
         assert v1.is_operator(v1.token_to_id(op))
@@ -149,6 +166,9 @@ def test_polynomial_and_rational_round_trip(expr: sp.Basic) -> None:
         sp.exp(X),
         sp.log(X),
         sp.Abs(X),
+        sp.atan(X / sp.Symbol("p0")) / sp.Symbol("p0"),
+        sp.asin(X / sp.Symbol("p1")),
+        1 / sp.sqrt(sp.Symbol("p0") ** 2 - X**2) + sp.Symbol("p1") * X,
         sp.sin(sp.cos(X)),
         sp.exp(-2 * X) * sp.sin(3 * X) + sp.log(sp.Abs(X**2 + 1)),
         sp.tan(sp.exp(sp.sin(X))) / (1 + sp.cos(X) ** 2),
@@ -158,6 +178,7 @@ def test_polynomial_and_rational_round_trip(expr: sp.Basic) -> None:
 def test_nested_trig_exp_log_abs_round_trip(expr: sp.Basic) -> None:
     tok = encode_expr(expr)
     _assert_tree_metadata_valid(expr, tok)
+    assert DEFAULT_VOCAB.unk_id not in tok.token_ids
     decoded = decode_tokens(tok)
     assert decoded == expr
     assert sp.simplify(decoded - expr) == 0

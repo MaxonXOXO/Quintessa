@@ -32,7 +32,7 @@ SMALL_INT_TOKENS: tuple[str, ...] = tuple(
     str(i) for i in range(MIN_SMALL_INT, MAX_SMALL_INT + 1)
 )
 
-SYMBOL_TOKENS: tuple[str, ...] = ("x",)
+SYMBOL_TOKENS: tuple[str, ...] = ("x", "p0", "p1")
 
 OPERATOR_MAP: Mapping[type[sp.Basic], str] = {
     sp.Add: "Add",
@@ -47,6 +47,8 @@ OPERATOR_MAP: Mapping[type[sp.Basic], str] = {
     sp.exp: "exp",
     sp.log: "log",
     sp.Abs: "Abs",
+    sp.atan: "atan",
+    sp.asin: "asin",
 }
 OPERATOR_TOKENS: tuple[str, ...] = tuple(OPERATOR_MAP.values())
 
@@ -57,6 +59,8 @@ _UNARY_FUNCS: Mapping[str, type[sp.Basic]] = {
     "exp": sp.exp,
     "log": sp.log,
     "Abs": sp.Abs,
+    "atan": sp.atan,
+    "asin": sp.asin,
 }
 
 _NARY_FUNCS: Mapping[str, tuple[type[sp.Basic], int]] = {
@@ -347,9 +351,9 @@ def _decode_leaf(
     idx: int,
     node_ref: NodeRef | None,
 ) -> sp.Basic:
-    """Decode a leaf token (integer literal, symbol x, or special integer/<UNK>)."""
-    if tok == "x":
-        return sp.Symbol("x")
+    """Decode a leaf token (integer literal, symbol x/p0/p1, or special integer/<UNK>)."""
+    if tok in SYMBOL_TOKENS:
+        return sp.Symbol(tok)
 
     if tok in (INT_POS_TOKEN, INT_NEG_TOKEN):
         if node_ref is None or not isinstance(node_ref.expr, sp.Integer):

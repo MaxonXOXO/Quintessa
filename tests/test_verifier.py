@@ -63,6 +63,27 @@ def test_custom_variable_verification() -> None:
     assert verify_antiderivative(sp.sin(3 * t), sp.cos(3 * t), var=t) is False
 
 
+def test_symbolic_parameter_verification() -> None:
+    p0 = sp.Symbol("p0")
+    p1 = sp.Symbol("p1")
+    assert verify_antiderivative(sp.atan(X / p0) / p0, 1 / (X**2 + p0**2), var=X) is True
+    assert verify_antiderivative(sp.asin(X / p0), 1 / sp.sqrt(p0**2 - X**2), var=X) is True
+    assert (
+        verify_antiderivative(
+            (p0 * X - 1) * sp.exp(p0 * X) / p0**2, X * sp.exp(p0 * X), var=X
+        )
+        is True
+    )
+    assert (
+        verify_antiderivative(
+            p0 * sp.sin(p1 * X**2) / (2 * p1), p0 * X * sp.cos(p1 * X**2), var=X
+        )
+        is True
+    )
+    assert verify_antiderivative(sp.atan(X / p0), 1 / (X**2 + p0**2), var=X) is False
+    assert verify_antiderivative(sp.asin(p0 * X), 1 / sp.sqrt(p0**2 - X**2), var=X) is False
+
+
 @pytest.mark.parametrize(
     ("candidate", "integrand"),
     [
@@ -105,6 +126,17 @@ def test_stage2_numeric_spotcheck_fallback(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert verify_antiderivative(sp.cos(X), sp.sin(X), var=X) is False
     assert verify_antiderivative(X**3, X**2, var=X) is False
+    # Multi-parameter Stage 2 fallback check
+    p0 = sp.Symbol("p0")
+    p1 = sp.Symbol("p1")
+    assert (
+        verify_antiderivative(
+            p0 * sp.sin(p1 * X**2) / (2 * p1), p0 * X * sp.cos(p1 * X**2), var=X
+        )
+        is True
+    )
+    assert verify_antiderivative(sp.asin(X / p0), 1 / sp.sqrt(p0**2 - X**2), var=X) is True
+    assert verify_antiderivative(p0 * X, p1 * X, var=X) is False
     # Insufficient finite real points (< 8) in Stage 2 must return False
     assert verify_antiderivative(sp.sqrt(-(X**2) - 1), -X / sp.sqrt(-(X**2) - 1), var=X) is False
 

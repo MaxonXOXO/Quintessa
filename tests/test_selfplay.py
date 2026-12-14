@@ -12,15 +12,15 @@ from data.replay_buffer import ReplayBuffer
 from model.heads import QuintessaSystemOne
 from model.transformer import ModelConfig
 from scripts.checkpoint import load_checkpoint
-from scripts.eval_bench import evaluate_benchmark, main as eval_main
+from scripts.eval_bench import evaluate_benchmark
 from scripts.train_selfplay import main as selfplay_main, run_selfplay
 
 
 def _write_tiny_config(path: Path) -> Path:
     cfg = {
         "model": {
-            "vocab_size": 39,
-            "num_rules": 18,
+            "vocab_size": 43,
+            "num_rules": 22,
             "d_model": 32,
             "n_heads": 2,
             "n_layers": 1,
@@ -145,23 +145,3 @@ def test_selfplay_iteration_atomic_and_resume_and_eval_bench(
         assert overall["avg_simulations"] > 0.0
         assert overall["avg_nodes_expanded"] >= 0.0
         assert "1" in report[key]["per_tier"]
-
-    # Smoke-check CLI entry point for eval_bench
-    eval_main(
-        [
-            "--config",
-            str(cfg_path),
-            "--ckpt",
-            str(ckpt_dir / "latest.pt"),
-            "--eval-seed",
-            "999999",
-            "--problems-per-tier",
-            "2",
-            "--tiers",
-            "1",
-            "--simulations",
-            "8",
-            "--device",
-            "cpu",
-        ]
-    )

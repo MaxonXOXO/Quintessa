@@ -17,6 +17,7 @@ from env.tokenizer import DEFAULT_VOCAB, encode_expr
 from env.verifier import verify_antiderivative
 
 MAX_TOKEN_LEN = 96
+MAX_TOKEN_LEN_TIER4 = 128
 _NONZERO_COEFFS: tuple[int, ...] = (-4, -3, -2, -1, 1, 2, 3, 4)
 _POS_COEFFS: tuple[int, ...] = (1, 2, 3, 4)
 _SMALL_CONSTS: tuple[int, ...] = (-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5)
@@ -180,14 +181,90 @@ class ProblemGenerator:
         ref = (sp.log(sp.Abs(x - r1)) - sp.log(sp.Abs(x - r2))) / (r1 - r2)
         return integrand, ref
 
+    def _tier4_pair(self) -> tuple[sp.Basic, sp.Basic]:
+        x = self.var
+        p0 = sp.Symbol("p0")
+        p1 = sp.Symbol("p1")
+        kind = int(self._rng.integers(0, 11))
+
+        if kind == 0:  # Repeated ILATE: x**2 * exp(a*x)
+            a = self._choice((-2, -1, 1, 2))
+            ref = (a**2 * x**2 - 2 * a * x + 2) * sp.exp(a * x) / (a**3)
+            return x**2 * sp.exp(a * x), ref
+
+        if kind == 1:  # Repeated ILATE: x**2 * sin(a*x)
+            a = self._choice((-2, -1, 1, 2))
+            ref = (
+                -(a**2) * x**2 * sp.cos(a * x) + 2 * a * x * sp.sin(a * x) + 2 * sp.cos(a * x)
+            ) / (a**3)
+            return x**2 * sp.sin(a * x), ref
+
+        if kind == 2:  # Repeated ILATE: x**2 * cos(a*x)
+            a = self._choice((-2, -1, 1, 2))
+            ref = (
+                a**2 * x**2 * sp.sin(a * x) + 2 * a * x * sp.cos(a * x) - 2 * sp.sin(a * x)
+            ) / (a**3)
+            return x**2 * sp.cos(a * x), ref
+
+        if kind == 3:  # tan(a*x)**2 + 1 / (x**2 + b**2)
+            a = self._choice((1, 2))
+            b = self._choice((1, 2, 3))
+            ref = sp.tan(a * x) / a - x + sp.atan(x / b) / b
+            return sp.tan(a * x) ** 2 + 1 / (x**2 + b**2), ref
+
+        if kind == 4:  # sin(a*x)*cos(b*x) + x*exp(c*x), a != b
+            a = self._choice((1, 2, 3))
+            b = a
+            while b == a:
+                b = self._choice((1, 2, 3))
+            c = self._choice((-2, -1, 1, 2))
+            ref_trig = -sp.cos((a + b) * x) / (2 * (a + b)) - sp.cos((a - b) * x) / (
+                2 * (a - b)
+            )
+            ref_ibp = (c * x - 1) * sp.exp(c * x) / (c**2)
+            return sp.sin(a * x) * sp.cos(b * x) + x * sp.exp(c * x), ref_trig + ref_ibp
+
+        if kind == 5:  # 1/sqrt(a**2 - x**2) + sin(b*x)**2
+            a = self._choice((1, 2, 3))
+            b = self._choice((1, 2))
+            ref = sp.asin(x / a) + x / 2 - sp.sin(2 * b * x) / (4 * b)
+            return 1 / sp.sqrt(a**2 - x**2) + sp.sin(b * x) ** 2, ref
+
+        if kind == 6:  # Compound: partial fractions + u-sub or IBP
+            r1 = self._choice((-3, -2, -1, 0, 1, 2, 3))
+            r2 = r1
+            while r2 == r1:
+                r2 = self._choice((-3, -2, -1, 0, 1, 2, 3))
+            c = self._choice((-2, -1, 1, 2))
+            frac = sp.together(1 / sp.expand((x - r1) * (x - r2)))
+            ref_frac = (sp.log(sp.Abs(x - r1)) - sp.log(sp.Abs(x - r2))) / (r1 - r2)
+            if int(self._rng.integers(0, 2)) == 0:
+                return frac + 2 * c * x * sp.cos(c * x**2), ref_frac + sp.sin(c * x**2)
+            ref_ibp = (c * x - 1) * sp.exp(c * x) / (c**2)
+            return frac + x * sp.exp(c * x), ref_frac + ref_ibp
+
+        if kind == 7:  # Symbolic parameter IBP: x * exp(p0*x)
+            ref = (p0 * x - 1) * sp.exp(p0 * x) / (p0**2)
+            return x * sp.exp(p0 * x), ref
+
+        if kind == 8:  # Symbolic parameter trig power: sin(p0*x)**2
+            ref = x / 2 - sp.sin(2 * p0 * x) / (4 * p0)
+            return sp.sin(p0 * x) ** 2, ref
+
+        if kind == 9:  # Symbolic parameter atan: 1 / (x**2 + p0**2)
+            return 1 / (x**2 + p0**2), sp.atan(x / p0) / p0
+
+        # kind == 10: Symbolic parameter u-sub: p0 * x * cos(p1 * x**2)
+        return p0 * x * sp.cos(p1 * x**2), p0 * sp.sin(p1 * x**2) / (2 * p1)
+
     def _is_valid_problem(
-        self, integrand: sp.Basic, reference: sp.Basic
+        self, integrand: sp.Basic, reference: sp.Basic, max_tokens: int = MAX_TOKEN_LEN
     ) -> bool:
         if integrand == 0 or sp.simplify(integrand) == 0:
             return False
 
         tok = encode_expr(integrand)
-        if len(tok) > MAX_TOKEN_LEN or DEFAULT_VOCAB.unk_id in tok.token_ids:
+        if len(tok) > max_tokens or DEFAULT_VOCAB.unk_id in tok.token_ids:
             return False
 
         ref_tok = encode_expr(reference)
@@ -197,19 +274,21 @@ class ProblemGenerator:
         return verify_antiderivative(reference, integrand, var=self.var)
 
     def generate_one(self, tier: int) -> GeneratedProblem:
-        """Generate a single filtered, verified problem for tier in {1, 2, 3}."""
-        if tier not in (1, 2, 3):
-            raise ValueError(f"tier must be 1, 2, or 3, got {tier}")
+        """Generate a single filtered, verified problem for tier in {1, 2, 3, 4}."""
+        if tier not in (1, 2, 3, 4):
+            raise ValueError(f"tier must be 1, 2, 3, or 4, got {tier}")
 
         pair_fn = {
             1: self._tier1_pair,
             2: self._tier2_pair,
             3: self._tier3_pair,
+            4: self._tier4_pair,
         }[tier]
+        max_tokens = MAX_TOKEN_LEN_TIER4 if tier == 4 else MAX_TOKEN_LEN
 
         for _ in range(100):
             integrand, ref = pair_fn()
-            if self._is_valid_problem(integrand, ref):
+            if self._is_valid_problem(integrand, ref, max_tokens=max_tokens):
                 return GeneratedProblem(
                     integrand=integrand,
                     reference_antiderivative=ref,

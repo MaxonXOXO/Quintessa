@@ -45,6 +45,12 @@ class RuleID(IntEnum):
     ALG_APART = 16
     TRIG_POWER_REDUCE = 17
 
+    # Calculus 2 Extensions (v2)
+    INTEGRATE_ATAN = 18
+    INTEGRATE_ASIN = 19
+    TRIG_PRODUCT_TO_SUM = 20
+    TRIG_PYTHAGOREAN = 21
+
 
 _INTEGRAL_RULES: frozenset[RuleID] = frozenset(
     {
@@ -61,6 +67,8 @@ _INTEGRAL_RULES: frozenset[RuleID] = frozenset(
         RuleID.U_SUB_CHAIN,
         RuleID.IBP_LIATE,
         RuleID.IBP_SWAP,
+        RuleID.INTEGRATE_ATAN,
+        RuleID.INTEGRATE_ASIN,
     }
 )
 
@@ -125,10 +133,32 @@ def _extract_indefinite_integral(
     return integrand, var_tuple
 
 
+def _positive_sqrt(expr: sp.Basic) -> sp.Basic | None:
+    """Return symbolic positive square root for positive numbers or squared symbols."""
+    factors = expr.args if isinstance(expr, sp.Mul) else (expr,)
+    sqrt_parts: list[sp.Basic] = []
+    for fac in factors:
+        if fac.is_number:
+            if not (fac.is_real and fac > 0):
+                return None
+            sqrt_parts.append(sp.sqrt(fac))
+        elif (
+            isinstance(fac, sp.Pow)
+            and isinstance(fac.exp, sp.Integer)
+            and int(fac.exp) >= 2
+            and int(fac.exp) % 2 == 0
+        ):
+            power = int(fac.exp) // 2
+            sqrt_parts.append(fac.base if power == 1 else fac.base**power)
+        else:
+            return None
+    return sp.Mul(*sqrt_parts)
+
+
 def _apply_direct_elementary(
     integrand: sp.Basic, var: sp.Symbol, rule_id: RuleID
 ) -> sp.Basic | None:
-    """Apply one of the direct elementary antiderivative rules (Rules 2-9)."""
+    """Apply one of the direct elementary antiderivative rules (Rules 2-9, 18-19)."""
     if rule_id == RuleID.INTEGRATE_CONST:
         return integrand * var if not integrand.has(var) else None
 
@@ -189,6 +219,36 @@ def _apply_direct_elementary(
             return sp.tan(integrand.base.args[0]) / a
         return None
 
+    if (
+        rule_id == RuleID.INTEGRATE_ATAN
+        and isinstance(integrand, sp.Pow)
+        and integrand.exp == -1
+    ):
+        expanded = sp.expand(integrand.base)
+        b, quad = expanded.as_independent(var, as_Add=True)
+        a, x_pow = quad.as_independent(var, as_Mul=True)
+        if x_pow == var**2 and not a.has(var) and not b.has(var):
+            sa = _positive_sqrt(a)
+            sb = _positive_sqrt(b)
+            if sa is not None and sb is not None:
+                return sp.atan(var * sa / sb) / (sa * sb)
+        return None
+
+    if (
+        rule_id == RuleID.INTEGRATE_ASIN
+        and isinstance(integrand, sp.Pow)
+        and integrand.exp == sp.Rational(-1, 2)
+    ):
+        inner = sp.expand(integrand.base)
+        a, quad = inner.as_independent(var, as_Add=True)
+        neg_b, x_pow = quad.as_independent(var, as_Mul=True)
+        if x_pow == var**2 and not a.has(var) and not neg_b.has(var):
+            sa = _positive_sqrt(a)
+            sb = _positive_sqrt(-neg_b)
+            if sa is not None and sb is not None:
+                return sp.asin(var * sb / sa) / sb
+        return None
+
     return None
 
 
@@ -201,6 +261,8 @@ _DIRECT_RULE_IDS: tuple[RuleID, ...] = (
     RuleID.INTEGRATE_COS,
     RuleID.INTEGRATE_TAN,
     RuleID.INTEGRATE_INV_COS_SQ,
+    RuleID.INTEGRATE_ATAN,
+    RuleID.INTEGRATE_ASIN,
 )
 
 
@@ -430,10 +492,111 @@ def _apply_integral_rule(
     return None
 
 
+def _apply_trig_product_to_sum(subexpr: sp.Basic) -> sp.Basic | None:
+    """Rewrite sin(A)*cos(B), sin(A)*sin(B), cos(A)*cos(B) (A != B) into half-angle sums."""
+    if not isinstance(subexpr, sp.Mul):
+        return None
+
+    args = list(subexpr.args)
+    trig_indices = [
+        idx for idx, arg in enumerate(args) if arg.func in (sp.sin, sp.cos)
+    ]
+    for pos_i, i in enumerate(trig_indices):
+        fi = args[i]
+        arg_a = fi.args[0]
+        for j in trig_indices[pos_i + 1 :]:
+            fj = args[j]
+            arg_b = fj.args[0]
+            if arg_a == arg_b:
+                continue
+
+            if fi.func is sp.sin and fj.func is sp.cos:
+                combined = (sp.sin(arg_a + arg_b) + sp.sin(arg_a - arg_b)) / 2
+            elif fi.func is sp.cos and fj.func is sp.sin:
+                combined = (sp.sin(arg_b + arg_a) + sp.sin(arg_b - arg_a)) / 2
+            elif fi.func is sp.sin and fj.func is sp.sin:
+                combined = (sp.cos(arg_a - arg_b) - sp.cos(arg_a + arg_b)) / 2
+            else:
+                combined = (sp.cos(arg_a - arg_b) + sp.cos(arg_a + arg_b)) / 2
+
+            rest = [arg for k, arg in enumerate(args) if k not in (i, j)]
+            return sp.Mul(*rest, combined) if rest else combined
+    return None
+
+
+def _extract_trig_sq_term(
+    term: sp.Basic,
+) -> tuple[type[sp.Basic], sp.Basic, sp.Basic] | None:
+    """Match coeff * sin(A)**2 or coeff * cos(A)**2, returning (func, A, coeff)."""
+    if isinstance(term, sp.Pow):
+        coeff: sp.Basic = sp.Integer(1)
+        pow_node = term
+    elif isinstance(term, sp.Mul):
+        pow_nodes = [
+            a
+            for a in term.args
+            if isinstance(a, sp.Pow)
+            and a.base.func in (sp.sin, sp.cos)
+            and isinstance(a.exp, sp.Integer)
+            and int(a.exp) == 2
+        ]
+        if len(pow_nodes) != 1:
+            return None
+        pow_node = pow_nodes[0]
+        others = [a for a in term.args if a is not pow_node]
+        coeff = sp.Mul(*others) if others else sp.Integer(1)
+    else:
+        return None
+
+    if (
+        isinstance(pow_node, sp.Pow)
+        and pow_node.base.func in (sp.sin, sp.cos)
+        and isinstance(pow_node.exp, sp.Integer)
+        and int(pow_node.exp) == 2
+    ):
+        return pow_node.base.func, pow_node.base.args[0], coeff
+    return None
+
+
+def _apply_trig_pythagorean(subexpr: sp.Basic) -> sp.Basic | None:
+    """Rewrite tan(A)**2 -> 1/cos(A)**2 - 1 and sin(A)**2 + cos(A)**2 -> 1."""
+    if (
+        isinstance(subexpr, sp.Pow)
+        and subexpr.base.func is sp.tan
+        and isinstance(subexpr.exp, sp.Integer)
+        and int(subexpr.exp) == 2
+    ):
+        arg = subexpr.base.args[0]
+        return 1 / sp.cos(arg) ** 2 - 1
+
+    if isinstance(subexpr, sp.Add):
+        args = list(subexpr.args)
+        seen_sin: dict[sp.Basic, tuple[int, sp.Basic]] = {}
+        seen_cos: dict[sp.Basic, tuple[int, sp.Basic]] = {}
+        for idx, term in enumerate(args):
+            matched = _extract_trig_sq_term(term)
+            if matched is None:
+                continue
+            func, inner_arg, coeff = matched
+            if func is sp.sin:
+                if inner_arg in seen_cos and seen_cos[inner_arg][1] == coeff:
+                    j, _ = seen_cos[inner_arg]
+                    rest = [t for k, t in enumerate(args) if k not in (idx, j)]
+                    return sp.Add(coeff, *rest)
+                seen_sin[inner_arg] = (idx, coeff)
+            else:
+                if inner_arg in seen_sin and seen_sin[inner_arg][1] == coeff:
+                    j, _ = seen_sin[inner_arg]
+                    rest = [t for k, t in enumerate(args) if k not in (idx, j)]
+                    return sp.Add(coeff, *rest)
+                seen_cos[inner_arg] = (idx, coeff)
+    return None
+
+
 def _apply_algebraic_rule(
     subexpr: sp.Basic, var: sp.Symbol, rule_id: RuleID
 ) -> sp.Basic | None:
-    """Dispatch algebraic and trig rewrites (13-17) on non-Integral sub-expressions."""
+    """Dispatch algebraic and trig rewrites (13-17, 20-21) on non-Integral nodes."""
     if isinstance(subexpr, (sp.Integral, sp.Tuple)) or not subexpr.args:
         return None
 
@@ -449,6 +612,10 @@ def _apply_algebraic_rule(
         return None
     if rule_id == RuleID.TRIG_POWER_REDUCE:
         return _apply_trig_power_reduce(subexpr)
+    if rule_id == RuleID.TRIG_PRODUCT_TO_SUM:
+        return _apply_trig_product_to_sum(subexpr)
+    if rule_id == RuleID.TRIG_PYTHAGOREAN:
+        return _apply_trig_pythagorean(subexpr)
     return None
 
 

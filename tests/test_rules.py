@@ -56,8 +56,8 @@ def test_no_torch_and_no_sympy_integrate_in_env_rules() -> None:
 
 
 def test_rule_id_enum_completeness() -> None:
-    assert len(RuleID) == 18
-    assert [int(r) for r in RuleID] == list(range(18))
+    assert len(RuleID) == 22
+    assert [int(r) for r in RuleID] == list(range(22))
 
 
 def test_replace_at_path() -> None:
@@ -239,6 +239,51 @@ def test_algebraic_and_trig_rules() -> None:
     assert s_sin4_r is not None
     assert s_sin4_r.expr == sp.Integral(((1 - sp.cos(2 * X)) / 2) ** 2, X)
 
+    # 18-21: Calculus 2 v2 rules
+    p0 = sp.Symbol("p0")
+    p1 = sp.Symbol("p1")
+
+    # 18: INTEGRATE_ATAN
+    s_atan1 = apply_rule(IntegralState.from_integrand(1 / (X**2 + 4)), (), RuleID.INTEGRATE_ATAN)
+    assert s_atan1 is not None and s_atan1.is_solved and sp.simplify(s_atan1.expr - sp.atan(X / 2) / 2) == 0
+    s_atan_p = apply_rule(IntegralState.from_integrand(1 / (X**2 + p0**2)), (), RuleID.INTEGRATE_ATAN)
+    assert s_atan_p is not None and s_atan_p.is_solved and s_atan_p.expr == sp.atan(X / p0) / p0
+    assert apply_rule(IntegralState.from_integrand(1 / (X**2 - 1)), (), RuleID.INTEGRATE_ATAN) is None
+    assert apply_rule(IntegralState.from_integrand(1 / (X**2 + p0)), (), RuleID.INTEGRATE_ATAN) is None
+
+    # 19: INTEGRATE_ASIN
+    s_asin1 = apply_rule(IntegralState.from_integrand(1 / sp.sqrt(9 - 4 * X**2)), (), RuleID.INTEGRATE_ASIN)
+    assert s_asin1 is not None and s_asin1.is_solved and sp.simplify(s_asin1.expr - sp.asin(2 * X / 3) / 2) == 0
+    s_asin_p = apply_rule(IntegralState.from_integrand(1 / sp.sqrt(p0**2 - X**2)), (), RuleID.INTEGRATE_ASIN)
+    assert s_asin_p is not None and s_asin_p.is_solved and s_asin_p.expr == sp.asin(X / p0)
+    assert apply_rule(IntegralState.from_integrand(1 / sp.sqrt(X**2 - 1)), (), RuleID.INTEGRATE_ASIN) is None
+
+    # 20: TRIG_PRODUCT_TO_SUM
+    s_pts = IntegralState.from_integrand(sp.sin(2 * X) * sp.cos(X))
+    s_pts1 = apply_rule(s_pts, (0,), RuleID.TRIG_PRODUCT_TO_SUM)
+    assert s_pts1 is not None
+    assert sp.simplify(s_pts1.expr.args[0] - (sp.sin(3 * X) + sp.sin(X)) / 2) == 0
+    assert apply_rule(IntegralState.from_integrand(sp.sin(X) * sp.cos(X)), (0,), RuleID.TRIG_PRODUCT_TO_SUM) is None
+
+    # 21: TRIG_PYTHAGOREAN
+    s_tan2 = IntegralState.from_integrand(sp.tan(X) ** 2)
+    s_tan2_r = apply_rule(s_tan2, (0,), RuleID.TRIG_PYTHAGOREAN)
+    assert s_tan2_r is not None
+    assert s_tan2_r.expr == sp.Integral(1 / sp.cos(X) ** 2 - 1, X)
+
+    s_pyth = IntegralState.from_integrand(sp.sin(X) ** 2 + sp.cos(X) ** 2 + X)
+    s_pyth_r = apply_rule(s_pyth, (0,), RuleID.TRIG_PYTHAGOREAN)
+    assert s_pyth_r is not None
+    assert s_pyth_r.expr == sp.Integral(X + 1, X)
+    assert apply_rule(IntegralState.from_integrand(sp.sin(X) ** 2 + sp.cos(2 * X) ** 2), (0,), RuleID.TRIG_PYTHAGOREAN) is None
+
+    # Symbolic parameter rules (p0, p1)
+    assert apply_rule(IntegralState.from_integrand(p0 * sp.exp(X)), (), RuleID.CONSTANT_FACTOR_OUT) is not None
+    assert apply_rule(IntegralState.from_integrand(p0), (), RuleID.INTEGRATE_CONST).expr == p0 * X
+    assert apply_rule(IntegralState.from_integrand(sp.exp(p0 * X)), (), RuleID.INTEGRATE_EXP).expr == sp.exp(p0 * X) / p0
+    assert apply_rule(IntegralState.from_integrand(p0 * X * sp.cos(p1 * X**2)), (), RuleID.U_SUB_CHAIN).is_solved is True
+    assert apply_rule(IntegralState.from_integrand(X * sp.exp(p0 * X)), (), RuleID.IBP_LIATE) is not None
+
     assert apply_rule(IntegralState.from_integrand(sp.sin(X) ** 3), (0,), RuleID.TRIG_POWER_REDUCE) is None
 
 
@@ -320,6 +365,42 @@ def test_multistep_end_to_end_solves() -> None:
     s = _step_by_target(s, sp.Integral(-sp.Rational(1, 2) / (X + 1), X), RuleID.CONSTANT_FACTOR_OUT)
     s = _step_by_target(s, sp.Integral(1 / (X - 1), X), RuleID.INTEGRATE_RECIPROCAL)
     s = _step_by_target(s, sp.Integral(1 / (X + 1), X), RuleID.INTEGRATE_RECIPROCAL)
+    assert s.is_solved is True
+    assert verify_state(s) is True
+
+    # 7. x**2 * exp(x) via repeated IBP_LIATE
+    s = IntegralState.from_integrand(X**2 * sp.exp(X))
+    s = _step_by_target(s, s.expr, RuleID.IBP_LIATE)
+    s = _step_by_target(s, sp.Integral(2 * X * sp.exp(X), X), RuleID.CONSTANT_FACTOR_OUT)
+    s = _step_by_target(s, sp.Integral(X * sp.exp(X), X), RuleID.IBP_LIATE)
+    s = _step_by_target(s, sp.Integral(sp.exp(X), X), RuleID.INTEGRATE_EXP)
+    assert s.is_solved is True
+    assert verify_state(s) is True
+
+    # 8. tan(x)**2 via TRIG_PYTHAGOREAN -> LINEARITY_SPLIT -> INTEGRATE_INV_COS_SQ + INTEGRATE_CONST
+    s = IntegralState.from_integrand(sp.tan(X) ** 2)
+    s = _step_by_target(s, sp.tan(X) ** 2, RuleID.TRIG_PYTHAGOREAN)
+    s = _step_by_target(s, s.expr, RuleID.LINEARITY_SPLIT)
+    s = _step_by_target(s, sp.Integral(1 / sp.cos(X) ** 2, X), RuleID.INTEGRATE_INV_COS_SQ)
+    s = _step_by_target(s, sp.Integral(-1, X), RuleID.INTEGRATE_CONST)
+    assert s.is_solved is True
+    assert verify_state(s) is True
+
+    # 9. sin(2*x)*cos(x) via TRIG_PRODUCT_TO_SUM -> LINEARITY_SPLIT -> CONSTANT_FACTOR_OUT -> INTEGRATE_SIN
+    s = IntegralState.from_integrand(sp.sin(2 * X) * sp.cos(X))
+    s = _step_by_target(s, sp.sin(2 * X) * sp.cos(X), RuleID.TRIG_PRODUCT_TO_SUM)
+    s = _step_by_target(s, s.expr, RuleID.LINEARITY_SPLIT)
+    s = _step_by_target(s, sp.Integral(sp.sin(3 * X) / 2, X), RuleID.CONSTANT_FACTOR_OUT)
+    s = _step_by_target(s, sp.Integral(sp.sin(X) / 2, X), RuleID.CONSTANT_FACTOR_OUT)
+    s = _step_by_target(s, sp.Integral(sp.sin(3 * X), X), RuleID.INTEGRATE_SIN)
+    s = _step_by_target(s, sp.Integral(sp.sin(X), X), RuleID.INTEGRATE_SIN)
+    assert s.is_solved is True
+    assert verify_state(s) is True
+
+    # 10. 1/(x**2 + p0**2) directly via INTEGRATE_ATAN
+    p0 = sp.Symbol("p0")
+    s = IntegralState.from_integrand(1 / (X**2 + p0**2))
+    s = _step_by_target(s, s.expr, RuleID.INTEGRATE_ATAN)
     assert s.is_solved is True
     assert verify_state(s) is True
 
