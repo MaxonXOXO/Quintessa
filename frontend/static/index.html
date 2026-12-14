@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QUINTESSA // NEURO-SYMBOLIC TUI CONSOLE</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
+    crossorigin="anonymous"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="scanlines-on">
+  <div class="crt-overlay" aria-hidden="true"></div>
+
+  <div class="tui-shell">
+    <!-- TOP TELEMETRY HEADER -->
+    <header class="tui-header panel-corners">
+      <div class="header-left">
+        <div class="sys-tag">INTERFACE // NEURO-SYMBOLIC CALCULUS TERMINAL</div>
+        <div class="sys-title-row">
+          <h1 class="sys-title">QUINTESSA-4 CENTRAL</h1>
+          <span id="hdr-model-badge" class="badge badge-cyan">MODEL: LOADING...</span>
+          <span id="hdr-ckpt-badge" class="badge badge-green">CKPT: --</span>
+        </div>
+      </div>
+      <div class="header-right">
+        <div class="telemetry-kv">
+          <span class="kv-label">LINK</span>
+          <span id="hdr-link-status" class="kv-val status-warn">CHECKING</span>
+        </div>
+        <div class="telemetry-kv">
+          <span class="kv-label">THROUGHPUT</span>
+          <span id="hdr-tok-s" class="kv-val">0.0 TOK/S</span>
+        </div>
+        <div class="telemetry-kv">
+          <span class="kv-label">LATENCY</span>
+          <span id="hdr-latency" class="kv-val">0.00 S</span>
+        </div>
+        <div class="header-actions">
+          <button id="btn-scanlines" class="tui-btn" type="button" title="Toggle CRT scanline effect">
+            CRT: ON
+          </button>
+          <button id="btn-reset" class="tui-btn tui-btn-warn" type="button" title="Clear chat and telemetry">
+            RESET
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 3-COLUMN WORKSTATION GRID -->
+    <main class="tui-grid">
+      <!-- LEFT COLUMN: GEMMA 4 CHAT TERMINAL -->
+      <section class="tui-col col-chat">
+        <div class="panel panel-fill panel-corners">
+          <div class="panel-header">
+            <span class="panel-box-title">GEMMA-4 // CHAT &amp; COMMAND</span>
+            <span id="chat-round-pill" class="panel-meta">IDLE</span>
+          </div>
+
+          <div id="chat-transcript" class="chat-transcript">
+            <div class="chat-msg msg-system">
+              <div class="msg-head">
+                <span class="msg-role">SYS&gt;</span>
+                <span class="msg-time">BOOT</span>
+              </div>
+              <div class="msg-body">
+                QUINTESSA + GEMMA-4 CONSOLE INITIALIZED. TYPE AN INTEGRAL QUESTION FOR GEMMA-4, OR USE
+                <code>/solve &lt;expr&gt;</code> TO QUERY QUINTESSA DIRECTLY.
+              </div>
+            </div>
+          </div>
+
+          <div class="quick-bar">
+            <span class="quick-label">PRESETS:</span>
+            <button class="chip-btn" type="button" data-prompt="Integrate t^2 * sin(k*t) with respect to t and walk me through the steps.">
+              &int; t&sup2; sin(kt) dt
+            </button>
+            <button class="chip-btn" type="button" data-prompt="Integrate 2*x*cos(x**2) with respect to x and explain each step.">
+              &int; 2x cos(x&sup2;) dx
+            </button>
+            <button class="chip-btn" type="button" data-prompt="Integrate x * exp(x) with respect to x.">
+              &int; x e^x dx
+            </button>
+            <button class="chip-btn" type="button" data-solve="x**2 * sin(x)" data-vars="x">
+              [DIRECT] x&sup2; sin(x)
+            </button>
+          </div>
+
+          <form id="chat-form" class="chat-input-bar">
+            <span class="prompt-glyph">&gt;</span>
+            <textarea
+              id="chat-input"
+              rows="2"
+              placeholder="AWAITING INSTRUCTION... (Enter to send, Shift+Enter for newline, or /solve expr)"
+              autocomplete="off"
+              spellcheck="false"
+            ></textarea>
+            <div class="input-actions">
+              <button id="btn-send" class="tui-btn tui-btn-primary" type="submit">SEND</button>
+              <button id="btn-direct-solve" class="tui-btn" type="button" title="Run Quintessa System 1 + MCTS directly on expression">
+                SOLVE
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- CENTER COLUMN: QUINTESSA BRAIN GRAPHICS + LATEX + TELEMETRY -->
+      <section class="tui-col col-brain">
+        <!-- AST WIREFRAME GRAPHIC -->
+        <div class="panel panel-ast panel-corners">
+          <div class="panel-header">
+            <span class="panel-box-title">AST WIREFRAME // SYSTEM-1 ACTIVATION</span>
+            <span id="ast-meta-pill" class="panel-meta">NO AST LOADED</span>
+          </div>
+          <div class="ast-stage">
+            <svg id="ast-svg" class="ast-svg" viewBox="0 0 760 280" preserveAspectRatio="xMidYMid meet">
+              <defs>
+                <pattern id="tui-grid-pat" width="24" height="24" patternUnits="userSpaceOnUse">
+                  <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#0d2319" stroke-width="0.7" />
+                </pattern>
+                <filter id="glow-green" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="2.5" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              <rect width="760" height="280" fill="url(#tui-grid-pat)" />
+              <g id="ast-empty-hint">
+                <circle cx="380" cy="140" r="78" fill="none" stroke="#163a2a" stroke-dasharray="3 4" />
+                <circle cx="380" cy="140" r="46" fill="none" stroke="#163a2a" />
+                <line x1="270" y1="140" x2="490" y2="140" stroke="#122d21" />
+                <line x1="380" y1="45" x2="380" y2="235" stroke="#122d21" />
+                <text x="380" y="144" text-anchor="middle" fill="#44735b" font-size="11" letter-spacing="2">
+                  AWAITING SYMBOLIC AST TELEMETRY
+                </text>
+              </g>
+              <g id="ast-edges"></g>
+              <g id="ast-nodes"></g>
+            </svg>
+            <div id="ast-node-inspector" class="ast-node-inspector">
+              <span class="dim">CLICK ANY AST NODE TO INSPECT SUBEXPRESSION &amp; CHOICE LOGITS</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- SYMBOLIC RESULT & LATEX EVALUATION -->
+        <div class="panel panel-latex panel-corners">
+          <div class="panel-header">
+            <span class="panel-box-title">SYMBOLIC OUTPUT // LATEX EVALUATION</span>
+            <div class="panel-header-tools">
+              <span id="verify-badge" class="badge badge-dim">IDLE</span>
+              <button id="btn-copy-latex" class="tui-btn tui-btn-xs" type="button" disabled>
+                COPY LATEX
+              </button>
+            </div>
+          </div>
+          <div id="latex-result-box" class="latex-result-box">
+            <div class="latex-empty dim">NO VERIFIED ANTIDERIVATIVE YET</div>
+          </div>
+          <div id="proof-trace-box" class="proof-trace-box"></div>
+        </div>
+
+        <!-- NEURAL NET HEADS + MCTS -->
+        <div class="panel panel-telemetry panel-corners">
+          <div class="panel-header">
+            <span class="panel-box-title">NEURAL PARSER // CHOICE HEAD &amp; MCTS</span>
+            <span id="mcts-meta-pill" class="panel-meta">0 SIMS</span>
+          </div>
+          <div class="telemetry-split">
+            <div class="telemetry-left">
+              <div class="metric-row">
+                <span class="metric-label">SCORE HEAD [SOLVABILITY]</span>
+                <span id="score-head-val" class="metric-val">0.000</span>
+              </div>
+              <div id="score-head-meter" class="segment-meter" aria-label="ScoreHead meter"></div>
+
+              <div class="metric-row mt-8">
+                <span class="metric-label">CANONICAL SYMBOL MAP</span>
+                <span id="canon-map-val" class="metric-val dim">--</span>
+              </div>
+
+              <div class="subhead mt-10">TOP RULE PROBABILITY MASS</div>
+              <div id="rule-dist-list" class="rule-dist-list">
+                <div class="dim">--</div>
+              </div>
+            </div>
+
+            <div class="telemetry-right">
+              <div class="subhead">SYSTEM-1 PRIOR VS SYSTEM-2 MCTS VISITS</div>
+              <div id="action-table-wrap" class="action-table-wrap">
+                <div class="dim">NO POLICY DATA</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: EXPOSED GEMMA 4 THINKING + SYSTEM STATUS & LOGS -->
+      <section class="tui-col col-cognition">
+        <div class="panel panel-thinking panel-corners">
+          <div class="panel-header">
+            <span class="panel-box-title">GEMMA-4 // EXPOSED THINKING</span>
+            <span id="thinking-meta-pill" class="panel-meta">0 CHARS</span>
+          </div>
+          <div id="thinking-stream" class="thinking-stream">
+            <div class="dim">
+              MODEL REASONING TRACE WILL STREAM HERE WHEN GEMMA-4 DELIBERATES (<code>think: true</code>).
+            </div>
+          </div>
+        </div>
+
+        <div class="panel panel-status panel-corners">
+          <div class="panel-header">
+            <span class="panel-box-title">SYSTEM STATUS</span>
+            <span id="sys-status-badge" class="badge badge-green">NOMINAL</span>
+          </div>
+          <div id="system-status-list" class="leader-list">
+            <div class="leader-row"><span>OLLAMA DAEMON</span><span class="leader-dots"></span><span id="st-ollama" class="st-val">--</span></div>
+            <div class="leader-row"><span>GEMMA MODEL</span><span class="leader-dots"></span><span id="st-gemma" class="st-val">--</span></div>
+            <div class="leader-row"><span>SYSTEM-1 NET</span><span class="leader-dots"></span><span id="st-net" class="st-val">--</span></div>
+            <div class="leader-row"><span>MCTS BUDGET</span><span class="leader-dots"></span><span id="st-mcts" class="st-val">--</span></div>
+            <div class="leader-row"><span>VERIFIER</span><span class="leader-dots"></span><span class="st-val st-ok">SYMPY STRICT</span></div>
+            <div class="leader-row"><span>LATEX ENGINE</span><span class="leader-dots"></span><span id="st-katex" class="st-val">LOADING</span></div>
+          </div>
+        </div>
+
+        <div class="panel panel-logs panel-corners">
+          <div class="panel-header">
+            <span class="panel-box-title">KERNEL LOGS</span>
+            <span class="panel-meta">LIVE</span>
+          </div>
+          <div id="kernel-logs" class="kernel-logs"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script
+    src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+    crossorigin="anonymous"
+  ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+    crossorigin="anonymous"
+  ></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
