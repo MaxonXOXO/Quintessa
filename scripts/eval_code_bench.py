@@ -77,30 +77,34 @@ def _summarize_code_bucket(
     }
 
 
-def _evaluate_problem_list_batched(
+def _run_batched_eval(
     problems: list[CodeSynthesisProblem],
     batch_predict_fn: BatchEvaluatorFn,
     single_eval_fn: Any,
     search_cfg: SearchConfig,
     mcts_batch_size: int,
     seed: int,
-) -> dict[str, Any]:
+    prior_temp: float = 1.0,
+) -> tuple[list[bool], list[float], list[int], list[float], list[float]]:
     if not problems:
-        return _summarize_code_bucket([], [], [], [], [])
+        return [], [], [], [], []
 
     root_states = [
         CodeSynthesisState.from_problem(prob, max_steps=search_cfg.max_steps)
         for prob in problems
     ]
-
-    # Root ScoreHead values in batched chunks
-    root_scores: list[float] = []
     chunk = max(1, int(mcts_batch_size))
+    root_scores: list[float] = []
     for start in range(0, len(root_states), chunk):
         preds = batch_predict_fn(root_states[start : start + chunk])
         root_scores.extend(float(sc) for _, sc in preds)
 
-    searcher = MCTS(evaluator=single_eval_fn, config=search_cfg, seed=seed)
+    searcher = MCTS(
+        evaluator=single_eval_fn,
+        config=search_cfg,
+        seed=seed,
+        prior_temp=prior_temp,
+    )
     results: list[SearchResult] = []
     for start in range(0, len(root_states), chunk):
         results.extend(
@@ -128,13 +132,52 @@ def _evaluate_problem_list_batched(
             pass_ratios.append(0.0)
             unsolved_scores.append(float(root_score))
 
-    return _summarize_code_bucket(
-        solved_flags=solved_flags,
-        pass_ratios=pass_ratios,
-        sims=sims,
-        solved_scores=solved_scores,
-        unsolved_scores=unsolved_scores,
-    )
+    return solved_flags, pass_ratios, sims, solved_scores, unsolved_scores
+
+
+def _accumulate_by_task(
+    by_task: dict[str, dict[str, Any]],
+    problems: list[CodeSynthesisProblem],
+    solved_flags: list[bool],
+    pass_ratios: list[float],
+    sims: list[int],
+    is_ood: bool,
+) -> None:
+    for prob, solved, ratio, sim in zip(problems, solved_flags, pass_ratios, sims):
+        entry = by_task.setdefault(
+            prob.task_name,
+            {
+                "tier": int(prob.tier),
+                "is_ood": bool(is_ood),
+                "solved": 0,
+                "total": 0,
+                "pass_ratio_sum": 0.0,
+                "sims_sum": 0,
+            },
+        )
+        entry["total"] += 1
+        if solved:
+            entry["solved"] += 1
+        entry["pass_ratio_sum"] += float(ratio)
+        entry["sims_sum"] += int(sim)
+
+
+def _finalize_by_task(raw: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    finalized: dict[str, dict[str, Any]] = {}
+    for task_name, st in sorted(
+        raw.items(), key=lambda kv: (kv[1]["is_ood"], kv[1]["tier"], kv[0])
+    ):
+        total = max(1, st["total"])
+        finalized[task_name] = {
+            "tier": st["tier"],
+            "is_ood": st["is_ood"],
+            "solved": st["solved"],
+            "total": st["total"],
+            "solve_rate": st["solved"] / total,
+            "avg_pass_ratio": st["pass_ratio_sum"] / total,
+            "avg_sims": st["sims_sum"] / total,
+        }
+    return finalized
 
 
 def _evaluate_suite(
@@ -145,8 +188,10 @@ def _evaluate_suite(
     search_cfg: SearchConfig,
     mcts_batch_size: int,
     eval_seed: int,
+    prior_temp: float = 1.0,
 ) -> dict[str, Any]:
     per_tier: dict[str, Any] = {}
+    raw_by_task: dict[str, dict[str, Any]] = {}
     overall_solved: list[bool] = []
     overall_ratios: list[float] = []
     overall_sims: list[int] = []
@@ -154,51 +199,19 @@ def _evaluate_suite(
     overall_u_scores: list[float] = []
 
     for tier, probs in sorted(problems_by_tier.items()):
-        root_states = [
-            CodeSynthesisState.from_problem(prob, max_steps=search_cfg.max_steps)
-            for prob in probs
-        ]
-        chunk = max(1, int(mcts_batch_size))
-        root_scores: list[float] = []
-        for start in range(0, len(root_states), chunk):
-            preds = batch_predict_fn(root_states[start : start + chunk])
-            root_scores.extend(float(sc) for _, sc in preds)
-
-        searcher = MCTS(
-            evaluator=single_eval_fn,
-            config=search_cfg,
+        t_solved, t_ratios, t_sims, t_s_scores, t_u_scores = _run_batched_eval(
+            problems=probs,
+            batch_predict_fn=batch_predict_fn,
+            single_eval_fn=single_eval_fn,
+            search_cfg=search_cfg,
+            mcts_batch_size=mcts_batch_size,
             seed=eval_seed + tier * 1000,
+            prior_temp=prior_temp,
         )
-        results: list[SearchResult] = []
-        for start in range(0, len(root_states), chunk):
-            results.extend(
-                searcher.search_batch(
-                    root_states[start : start + chunk],
-                    num_simulations=search_cfg.num_simulations,
-                    batch_predict_fn=batch_predict_fn,
-                    add_dirichlet_noise=False,
-                )
-            )
-
-        t_solved: list[bool] = []
-        t_ratios: list[float] = []
-        t_sims: list[int] = []
-        t_s_scores: list[float] = []
-        t_u_scores: list[float] = []
-
-        for sc, res in zip(root_scores, results):
-            t_solved.append(bool(res.solved))
-            t_sims.append(int(res.simulations_run))
-            if res.solved and res.final_state is not None:
-                t_ratios.append(float(res.final_state.pass_ratio))
-                t_s_scores.append(float(sc))
-            else:
-                t_ratios.append(0.0)
-                t_u_scores.append(float(sc))
-
         per_tier[str(tier)] = _summarize_code_bucket(
             t_solved, t_ratios, t_sims, t_s_scores, t_u_scores
         )
+        _accumulate_by_task(raw_by_task, probs, t_solved, t_ratios, t_sims, is_ood=False)
         overall_solved.extend(t_solved)
         overall_ratios.extend(t_ratios)
         overall_sims.extend(t_sims)
@@ -208,16 +221,29 @@ def _evaluate_suite(
     overall = _summarize_code_bucket(
         overall_solved, overall_ratios, overall_sims, overall_s_scores, overall_u_scores
     )
-    out: dict[str, Any] = {"overall": overall, "per_tier": per_tier}
+    out: dict[str, Any] = {
+        "overall": overall,
+        "per_tier": per_tier,
+        "by_task": {},
+    }
     if ood_problems:
-        out["ood_unseen"] = _evaluate_problem_list_batched(
+        o_solved, o_ratios, o_sims, o_s_scores, o_u_scores = _run_batched_eval(
             problems=ood_problems,
             batch_predict_fn=batch_predict_fn,
             single_eval_fn=single_eval_fn,
             search_cfg=search_cfg,
             mcts_batch_size=mcts_batch_size,
             seed=eval_seed + 50000,
+            prior_temp=prior_temp,
         )
+        out["ood_unseen"] = _summarize_code_bucket(
+            o_solved, o_ratios, o_sims, o_s_scores, o_u_scores
+        )
+        _accumulate_by_task(
+            raw_by_task, ood_problems, o_solved, o_ratios, o_sims, is_ood=True
+        )
+
+    out["by_task"] = _finalize_by_task(raw_by_task)
     return out
 
 
@@ -264,6 +290,22 @@ def format_code_markdown_summary(report: dict[str, Any]) -> str:
                 f"{_format_score(ood['mean_root_score_solved'])} | "
                 f"{_format_score(ood['mean_root_score_unsolved'])} |"
             )
+
+    by_task = report.get("quintessa", {}).get("by_task", {})
+    if by_task:
+        lines.append("")
+        lines.append("### Per-Task Breakdown (Quintessa)")
+        lines.append("| Task | Tier | OOD | Solved | Solve Rate | Avg Pass Ratio | Avg Sims |")
+        lines.append("|---|---:|:---:|---:|---:|---:|---:|")
+        for task_name, st in by_task.items():
+            ood_flag = "YES" if st["is_ood"] else "no"
+            lines.append(
+                f"| {task_name} | {st['tier']} | {ood_flag} | "
+                f"{st['solved']}/{st['total']} | "
+                f"{st['solve_rate']:.3f} | "
+                f"{st['avg_pass_ratio']:.3f} | "
+                f"{st['avg_sims']:.1f} |"
+            )
     return "\n".join(lines)
 
 
@@ -288,12 +330,18 @@ def evaluate_code_benchmark(
     amp_dtype: str = "auto",
     ood_tasks: Sequence[str] = (),
     out_json: Path | None = None,
+    prior_temp: float = 1.0,
+    c_puct: float | None = None,
 ) -> dict[str, Any]:
     """Run held-out batched evaluation comparing Uniform MCTS vs Quintessa v3."""
     raw_cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     model_cfg = ModelConfig.from_yaml(config_path)
-    search_cfg = SearchConfig.from_yaml(config_path)
-    search_cfg = replace(search_cfg, num_simulations=int(simulations))
+    base_search_cfg = SearchConfig.from_yaml(config_path)
+    uniform_search_cfg = replace(base_search_cfg, num_simulations=int(simulations))
+    quintessa_search_cfg = replace(
+        uniform_search_cfg,
+        c_puct=float(c_puct) if c_puct is not None else uniform_search_cfg.c_puct,
+    )
 
     curr_cfg = raw_cfg.get("curriculum", {}) if isinstance(raw_cfg, dict) else {}
     target_tiers = tuple(int(t) for t in curr_cfg.get("tiers", (1, 2, 3)))
@@ -336,26 +384,30 @@ def evaluate_code_benchmark(
         ood_problems=ood_problems,
         batch_predict_fn=uniform_code_batch_evaluator,
         single_eval_fn=uniform_code_single_evaluator,
-        search_cfg=search_cfg,
+        search_cfg=uniform_search_cfg,
         mcts_batch_size=mcts_batch_size,
         eval_seed=eval_seed,
+        prior_temp=1.0,
     )
     quintessa_metrics = _evaluate_suite(
         problems_by_tier=problems_by_tier,
         ood_problems=ood_problems,
         batch_predict_fn=_quintessa_batch_fn,
         single_eval_fn=model.predict_state,
-        search_cfg=search_cfg,
+        search_cfg=quintessa_search_cfg,
         mcts_batch_size=mcts_batch_size,
         eval_seed=eval_seed,
+        prior_temp=float(prior_temp),
     )
 
     report: dict[str, Any] = {
         "eval_seed": int(eval_seed),
         "tiers": list(target_tiers),
         "problems_per_tier": int(problems_per_tier),
-        "num_simulations": int(search_cfg.num_simulations),
+        "num_simulations": int(quintessa_search_cfg.num_simulations),
         "mcts_batch_size": int(mcts_batch_size),
+        "prior_temp": float(prior_temp),
+        "c_puct": float(quintessa_search_cfg.c_puct),
         "ood_tasks": ood_list,
         "uniform": uniform_metrics,
         "quintessa": quintessa_metrics,
@@ -384,6 +436,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--ood-tasks", type=str, default="")
     parser.add_argument("--out-json", type=Path, default=None)
+    parser.add_argument("--prior-temp", type=float, default=1.0)
+    parser.add_argument("--c-puct", type=float, default=None)
     return parser.parse_args(argv)
 
 
@@ -400,6 +454,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         amp_dtype=args.amp_dtype,
         ood_tasks=_parse_task_csv(args.ood_tasks),
         out_json=args.out_json,
+        prior_temp=args.prior_temp,
+        c_puct=args.c_puct,
     )
 
 

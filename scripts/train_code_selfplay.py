@@ -201,6 +201,12 @@ def run_code_selfplay(
     seed: int = 100,
     resume: bool = False,
     record_unsolved: bool = True,
+    prior_temp: float = 1.75,
+    c_puct: float = 2.5,
+    dirichlet_alpha: float = 0.3,
+    dirichlet_eps: float = 0.25,
+    max_unsolved_per_iter: int = 15,
+    novel_task_weight: int = 3,
 ) -> dict[str, Any]:
     """Run batched MCTS self-play and GPU/CPU training loop for Quintessa v3."""
     torch.manual_seed(seed)
@@ -210,18 +216,29 @@ def run_code_selfplay(
     train_cfg = TrainingConfig.from_yaml(config_path)
     curr_cfg = raw_cfg.get("curriculum", {}) if isinstance(raw_cfg, dict) else {}
 
-    search_cfg = replace(search_cfg, num_simulations=int(simulations))
+    search_cfg = replace(
+        search_cfg,
+        num_simulations=int(simulations),
+        c_puct=float(c_puct),
+    )
     effective_bs = int(batch_size) if batch_size is not None else train_cfg.batch_size
     tiers = tuple(int(t) for t in curr_cfg.get("tiers", (1, 2, 3)))
 
     inc_set = {t.strip() for t in include_tasks if t.strip()}
     exc_set = {t.strip() for t in exclude_tasks if t.strip()}
 
+    warmup_tasks: set[str] = set()
+    if init_buffer is not None and init_buffer.exists():
+        warmup_records = load_code_trajectories(init_buffer)
+        warmup_tasks = {r.task_name for r in warmup_records}
+    else:
+        warmup_records = []
+
     buffer_path = buffer_dir / "code_replay_buffer.jsonl"
     if buffer_path.exists():
         records = load_code_trajectories(buffer_path)
-    elif init_buffer is not None and init_buffer.exists():
-        records = load_code_trajectories(init_buffer)
+    elif warmup_records:
+        records = list(warmup_records)
     else:
         records = []
     seen_keys = {_record_key(r) for r in records}
@@ -287,6 +304,9 @@ def run_code_selfplay(
             evaluator=model.predict_state,
             config=search_cfg,
             seed=iter_seed,
+            prior_temp=float(prior_temp),
+            dirichlet_alpha=float(dirichlet_alpha),
+            dirichlet_eps=float(dirichlet_eps),
         )
         all_results: list[SearchResult] = []
         chunk = max(1, int(mcts_batch_size))
@@ -297,15 +317,22 @@ def run_code_selfplay(
                     wave_roots,
                     num_simulations=simulations,
                     batch_predict_fn=_batch_predict,
-                    add_dirichlet_noise=True,
+                    add_dirichlet_noise=False,
                 )
             )
 
         num_solved = 0
         num_new = 0
+        solved_tasks_set: set[str] = set()
+        novel_tasks_set: set[str] = set()
+        unsolved_candidates: list[CodeTrajectoryRecord] = []
+
         for prob, root_st, res in zip(problems, root_states, all_results):
             if res.solved and res.final_state is not None:
                 num_solved += 1
+                solved_tasks_set.add(prob.task_name)
+                if prob.task_name not in warmup_tasks:
+                    novel_tasks_set.add(prob.task_name)
                 rec = CodeTrajectoryRecord(
                     problem_id=prob.problem_id,
                     tier=prob.tier,
@@ -318,7 +345,18 @@ def run_code_selfplay(
                     solved=True,
                     final_pass_ratio=float(res.final_state.pass_ratio),
                 )
-            elif record_unsolved:
+                key = _record_key(rec)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    repeat_n = (
+                        max(1, int(novel_task_weight))
+                        if rec.task_name not in warmup_tasks
+                        else 1
+                    )
+                    for _ in range(repeat_n):
+                        records.append(rec)
+                    num_new += repeat_n
+            elif record_unsolved and max_unsolved_per_iter > 0:
                 best_actions: list[tuple[list[int], int]] = []
                 pass_ratio = 0.0
                 if res.root_action_visits:
@@ -340,14 +378,18 @@ def run_code_selfplay(
                     solved=False,
                     final_pass_ratio=pass_ratio,
                 )
-            else:
-                continue
+                if _record_key(rec) not in seen_keys:
+                    unsolved_candidates.append(rec)
 
-            key = _record_key(rec)
-            if key not in seen_keys:
-                seen_keys.add(key)
-                records.append(rec)
-                num_new += 1
+        if unsolved_candidates and max_unsolved_per_iter > 0:
+            # Prefer near-miss (pass_ratio > 0) trajectories while keeping dead ends
+            unsolved_candidates.sort(key=lambda r: r.final_pass_ratio, reverse=True)
+            for rec in unsolved_candidates[: int(max_unsolved_per_iter)]:
+                key = _record_key(rec)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    records.append(rec)
+                    num_new += 1
 
         solve_rate = num_solved / len(problems) if problems else 0.0
         save_code_trajectories(buffer_path, records)
@@ -376,14 +418,18 @@ def run_code_selfplay(
             "num_solved": num_solved,
             "num_problems": len(problems),
             "num_new": num_new,
+            "solved_tasks": sorted(solved_tasks_set),
+            "novel_solved_tasks": sorted(novel_tasks_set),
         }
         history.append(metrics)
         final_iteration = iteration
 
+        solved_tasks_str = "{" + ", ".join(sorted(solved_tasks_set)) + "}"
         print(
             f"[Iter {iteration}/{iterations}] "
             f"solve_rate={solve_rate:.3f} ({num_solved}/{len(problems)}) "
-            f"new={num_new} buffer={len(records)} loss={avg_loss:.4f} acc={avg_acc:.3f}"
+            f"new={num_new} buffer={len(records)} loss={avg_loss:.4f} acc={avg_acc:.3f} "
+            f"solved_tasks={solved_tasks_str}"
         )
 
         extra = {"iteration": iteration, "best_solve_rate": max(best_solve_rate, solve_rate)}
@@ -439,6 +485,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--include-tasks", type=str, default="")
     parser.add_argument("--exclude-tasks", type=str, default="")
+    parser.add_argument("--prior-temp", type=float, default=1.75)
+    parser.add_argument("--c-puct", type=float, default=2.5)
+    parser.add_argument("--dirichlet-alpha", type=float, default=0.3)
+    parser.add_argument("--dirichlet-eps", type=float, default=0.25)
+    parser.add_argument("--max-unsolved-per-iter", type=int, default=15)
+    parser.add_argument("--novel-task-weight", type=int, default=3)
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--resume", action="store_true")
     return parser.parse_args(argv)
@@ -464,6 +516,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         exclude_tasks=_parse_task_csv(args.exclude_tasks),
         seed=args.seed,
         resume=args.resume,
+        prior_temp=args.prior_temp,
+        c_puct=args.c_puct,
+        dirichlet_alpha=args.dirichlet_alpha,
+        dirichlet_eps=args.dirichlet_eps,
+        max_unsolved_per_iter=args.max_unsolved_per_iter,
+        novel_task_weight=args.novel_task_weight,
     )
 
 

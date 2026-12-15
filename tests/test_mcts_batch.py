@@ -124,3 +124,40 @@ def test_search_batch_works_with_code_synthesis_state_and_fallback() -> None:
     assert results[1].solved is True
     assert results[1].simulations_run >= 1
     assert all(math.isfinite(p) for p in results[1].root_action_probs.values())
+
+
+def test_mcts_prior_temp_and_root_dirichlet_determinism() -> None:
+    cfg = SearchConfig(num_simulations=8, c_puct=1.5, max_steps=16)
+    peaked = [0.8, 0.15, 0.05]
+
+    m_soft = MCTS(evaluator=_uniform_eval, config=cfg, seed=123, prior_temp=2.5)
+    soft_priors = m_soft._prepare_priors(peaked, is_root=False)
+    assert sum(soft_priors) == pytest.approx(1.0)
+    assert soft_priors[0] > soft_priors[1] > soft_priors[2]
+    assert soft_priors[0] < peaked[0]
+    assert soft_priors[2] > peaked[2]
+
+    m_dir_a = MCTS(
+        evaluator=_uniform_eval,
+        config=cfg,
+        seed=99,
+        prior_temp=2.5,
+        dirichlet_alpha=0.3,
+        dirichlet_eps=0.25,
+    )
+    m_dir_b = MCTS(
+        evaluator=_uniform_eval,
+        config=cfg,
+        seed=99,
+        prior_temp=2.5,
+        dirichlet_alpha=0.3,
+        dirichlet_eps=0.25,
+    )
+    root_a = m_dir_a._prepare_priors(peaked, is_root=True)
+    root_b = m_dir_b._prepare_priors(peaked, is_root=True)
+    non_root = m_dir_a._prepare_priors(peaked, is_root=False)
+
+    assert root_a == pytest.approx(root_b)
+    assert sum(root_a) == pytest.approx(1.0)
+    assert root_a != pytest.approx(soft_priors)
+    assert non_root == pytest.approx(soft_priors)

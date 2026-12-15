@@ -248,7 +248,7 @@ def test_generate_supervised_selfplay_and_eval_smoke(
     sup_out = capsys.readouterr().out
     assert "[Epoch 2/2]" in sup_out
 
-    # 3. train_code_selfplay (1 iteration on CPU)
+    # 3. train_code_selfplay (1 iteration on CPU with exploration + buffer cap flags)
     sp_ckpt_dir = tmp_path / "ckpt_sp"
     sp_buf_dir = tmp_path / "buf_sp"
     selfplay_code_main(
@@ -266,7 +266,7 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "--iterations",
             "1",
             "--problems-per-tier",
-            "1",
+            "2",
             "--simulations",
             "4",
             "--mcts-batch-size",
@@ -281,12 +281,29 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "none",
             "--exclude-tasks",
             "max_element",
+            "--prior-temp",
+            "1.75",
+            "--c-puct",
+            "2.5",
+            "--dirichlet-alpha",
+            "0.3",
+            "--dirichlet-eps",
+            "0.25",
+            "--max-unsolved-per-iter",
+            "2",
+            "--novel-task-weight",
+            "3",
         ]
     )
+    sp_out = capsys.readouterr().out
+    assert "solved_tasks=" in sp_out
     assert (sp_ckpt_dir / "latest.pt").is_file()
     assert (sp_buf_dir / "code_replay_buffer.jsonl").is_file()
+    sp_records = load_code_trajectories(sp_buf_dir / "code_replay_buffer.jsonl")
+    unsolved_added = [r for r in sp_records if not r.solved]
+    assert len(unsolved_added) <= 2
 
-    # 4. eval_code_bench with --ood-tasks and --out-json
+    # 4. eval_code_bench with --prior-temp, --c-puct, --ood-tasks and --out-json
     report_path = tmp_path / "eval_report.json"
     eval_code_main(
         [
@@ -306,6 +323,10 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "cpu",
             "--amp-dtype",
             "none",
+            "--prior-temp",
+            "2.0",
+            "--c-puct",
+            "2.5",
             "--ood-tasks",
             "max_element",
             "--out-json",
@@ -316,6 +337,13 @@ def test_generate_supervised_selfplay_and_eval_smoke(
     assert "Uniform MCTS" in eval_out
     assert "Quintessa v3" in eval_out
     assert "OOD Unseen" in eval_out
+    assert "Per-Task Breakdown (Quintessa)" in eval_out
     assert report_path.is_file()
     report_data = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report_data["prior_temp"] == pytest.approx(2.0)
+    assert report_data["c_puct"] == pytest.approx(2.5)
     assert "ood_unseen" in report_data["quintessa"]
+    assert "by_task" in report_data["uniform"]
+    assert "by_task" in report_data["quintessa"]
+    assert "max_element" in report_data["quintessa"]["by_task"]
+    assert report_data["quintessa"]["by_task"]["max_element"]["is_ood"] is True

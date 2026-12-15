@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
+import random
 from typing import Any, Callable
 
 import numpy as np
@@ -124,10 +125,24 @@ class MCTS:
         evaluator: EvaluatorFn,
         config: SearchConfig,
         seed: int | None = None,
+        prior_temp: float = 1.0,
+        dirichlet_alpha: float = 0.0,
+        dirichlet_eps: float = 0.0,
     ) -> None:
+        if prior_temp <= 0.0:
+            raise ValueError(f"prior_temp must be > 0, got {prior_temp}")
+        if dirichlet_alpha < 0.0:
+            raise ValueError(f"dirichlet_alpha must be >= 0, got {dirichlet_alpha}")
+        if not (0.0 <= dirichlet_eps <= 1.0):
+            raise ValueError(f"dirichlet_eps must be in [0, 1], got {dirichlet_eps}")
+
         self.evaluator = evaluator
         self.config = config
+        self.prior_temp = float(prior_temp)
+        self.dirichlet_alpha = float(dirichlet_alpha)
+        self.dirichlet_eps = float(dirichlet_eps)
         self._rng = np.random.default_rng(seed)
+        self.rng = random.Random(seed)
 
     @property
     def predict_fn(self) -> EvaluatorFn:
@@ -162,6 +177,43 @@ class MCTS:
             candidates.append((action, nxt))
         return candidates
 
+    def _prepare_priors(self, raw_priors: list[float], is_root: bool) -> list[float]:
+        if not raw_priors:
+            return []
+
+        cleaned = [
+            float(p) if math.isfinite(float(p)) and float(p) >= 0.0 else 0.0
+            for p in raw_priors
+        ]
+        total = sum(cleaned)
+        if total <= 0.0:
+            priors = [1.0 / len(cleaned)] * len(cleaned)
+        else:
+            priors = [p / total for p in cleaned]
+
+        if self.prior_temp != 1.0 and len(priors) > 1:
+            inv_t = 1.0 / self.prior_temp
+            softened = [max(p, 1e-12) ** inv_t for p in priors]
+            s_total = sum(softened)
+            priors = [p / s_total for p in softened]
+
+        if (
+            is_root
+            and self.dirichlet_eps > 0.0
+            and self.dirichlet_alpha > 0.0
+            and len(priors) > 1
+        ):
+            gammas = [self.rng.gammavariate(self.dirichlet_alpha, 1.0) for _ in priors]
+            g_sum = sum(gammas)
+            if g_sum > 0.0:
+                noise = [g / g_sum for g in gammas]
+            else:
+                noise = [1.0 / len(priors)] * len(priors)
+            eps = self.dirichlet_eps
+            priors = [(1.0 - eps) * p + eps * n for p, n in zip(priors, noise)]
+
+        return priors
+
     def _apply_expansion(
         self,
         node: MCTSNode,
@@ -172,8 +224,13 @@ class MCTS:
         add_dirichlet_noise: bool,
     ) -> tuple[float, MCTSNode, Any | None]:
         filtered_actions = [act for act, _ in candidates]
-        priors = self._normalize_priors(raw_priors, filtered_actions)
-        if is_root and add_dirichlet_noise:
+        norm_map = self._normalize_priors(raw_priors, filtered_actions)
+        prepared = self._prepare_priors(
+            [norm_map[act] for act in filtered_actions],
+            is_root=is_root,
+        )
+        priors = {act: p for act, p in zip(filtered_actions, prepared)}
+        if is_root and add_dirichlet_noise and self.dirichlet_eps <= 0.0:
             priors = self._apply_dirichlet(priors, filtered_actions)
 
         val = float(raw_value)
