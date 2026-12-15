@@ -130,6 +130,7 @@ class MCTS:
         dirichlet_eps: float = 0.0,
         min_prior_prob: float = 0.0,
         rollout_depth: int = 0,
+        rollout_temp: float = 0.0,
     ) -> None:
         if prior_temp <= 0.0:
             raise ValueError(f"prior_temp must be > 0, got {prior_temp}")
@@ -141,6 +142,8 @@ class MCTS:
             raise ValueError(f"min_prior_prob must be in [0, 1], got {min_prior_prob}")
         if rollout_depth < 0:
             raise ValueError(f"rollout_depth must be >= 0, got {rollout_depth}")
+        if rollout_temp < 0.0:
+            raise ValueError(f"rollout_temp must be >= 0, got {rollout_temp}")
 
         self.evaluator = evaluator
         self.config = config
@@ -149,6 +152,7 @@ class MCTS:
         self.dirichlet_eps = float(dirichlet_eps)
         self.min_prior_prob = float(min_prior_prob)
         self.rollout_depth = int(rollout_depth)
+        self.rollout_temp = float(rollout_temp)
         self._rng = np.random.default_rng(seed)
         self.rng = random.Random(seed)
 
@@ -339,17 +343,61 @@ class MCTS:
             for idx, act in enumerate(actions)
         }
 
+    def _select_rollout_action(
+        self,
+        acts: list[Action],
+        probs_by_action: dict[Action, float],
+    ) -> Action:
+        """Select greedy argmax or temperature-sampled rollout action."""
+        if self.rollout_temp <= 0.0 or len(acts) == 1:
+            return max(acts, key=lambda a: probs_by_action.get(a, 0.0))
+
+        cleaned = [
+            float(probs_by_action.get(a, 0.0))
+            if math.isfinite(float(probs_by_action.get(a, 0.0)))
+            and float(probs_by_action.get(a, 0.0)) >= 0.0
+            else 0.0
+            for a in acts
+        ]
+        total = sum(cleaned)
+        if total <= 0.0:
+            priors = [1.0 / len(acts)] * len(acts)
+        else:
+            priors = [p / total for p in cleaned]
+
+        inv_t = 1.0 / self.rollout_temp
+        softened = [max(p, 1e-12) ** inv_t for p in priors]
+        s_total = sum(softened)
+        priors = [p / s_total for p in softened]
+
+        if self.min_prior_prob > 0.0:
+            floor = min(self.min_prior_prob, 1.0 / len(priors))
+            floored = [max(p, floor) for p in priors]
+            f_total = sum(floored)
+            priors = [p / f_total for p in floored]
+
+        u = self.rng.random()
+        cum = 0.0
+        for act, p in zip(acts, priors):
+            cum += p
+            if u <= cum:
+                return act
+        return acts[-1]
+
     def _rollout_from_node(
         self,
         node: MCTSNode,
         leaf_value: float,
     ) -> tuple[float, Any | None]:
-        """Run up to self.rollout_depth greedy policy steps from a newly expanded node."""
+        """Run up to self.rollout_depth policy-guided steps from a newly expanded node."""
         if self.rollout_depth <= 0 or not node.children:
             return leaf_value, None
 
-        best_child = max(node.children.values(), key=lambda ch: ch.prior)
-        rollout_state = best_child.state
+        child_acts = list(node.children.keys())
+        first_act = self._select_rollout_action(
+            child_acts, {a: ch.prior for a, ch in node.children.items()}
+        )
+        rollout_state = node.children[first_act].state
         if rollout_state.is_solved:
             return 1.0, rollout_state
         if rollout_state.is_terminal:
@@ -362,7 +410,7 @@ class MCTS:
                 break
             raw_priors, _ = self.evaluator(rollout_state, acts)
             norm = self._normalize_priors(raw_priors, acts)
-            best_act = max(acts, key=lambda a: norm[a])
+            best_act = self._select_rollout_action(acts, norm)
             nxt = self._state_apply_action(rollout_state, best_act)
             if nxt is None:
                 break
@@ -566,10 +614,12 @@ class MCTS:
                             solved_states[tree_idx] = immediate_solved
                         ready_backups.append((tree_idx, backprop_node, value))
                     elif self.rollout_depth > 0 and node.children:
-                        best_child = max(
-                            node.children.values(), key=lambda ch: ch.prior
+                        child_acts = list(node.children.keys())
+                        first_act = self._select_rollout_action(
+                            child_acts,
+                            {a: ch.prior for a, ch in node.children.items()},
                         )
-                        r_state = best_child.state
+                        r_state = node.children[first_act].state
                         r_done = False
                         if r_state.is_solved:
                             if solved_states[tree_idx] is None:
@@ -628,7 +678,7 @@ class MCTS:
 
                     for (entry, acts), (r_priors, _) in zip(step_items, r_outputs):
                         norm = self._normalize_priors(r_priors, acts)
-                        best_act = max(acts, key=lambda a: norm[a])
+                        best_act = self._select_rollout_action(acts, norm)
                         nxt = self._state_apply_action(entry["state"], best_act)
                         if nxt is None:
                             entry["done"] = True

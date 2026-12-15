@@ -207,6 +207,7 @@ def run_code_selfplay(
     dirichlet_eps: float = 0.25,
     min_prior_prob: float = 0.03,
     rollout_depth: int = 0,
+    rollout_temp: float = 0.0,
     max_unsolved_per_iter: int = 15,
     novel_task_weight: int = 3,
 ) -> dict[str, Any]:
@@ -311,6 +312,7 @@ def run_code_selfplay(
             dirichlet_eps=float(dirichlet_eps),
             min_prior_prob=float(min_prior_prob),
             rollout_depth=int(rollout_depth),
+            rollout_temp=float(rollout_temp),
         )
         all_results: list[SearchResult] = []
         chunk = max(1, int(mcts_batch_size))
@@ -495,6 +497,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dirichlet-eps", type=float, default=0.25)
     parser.add_argument("--min-prior-prob", type=float, default=0.03)
     parser.add_argument("--rollout-depth", type=int, default=0)
+    parser.add_argument("--rollout-temp", type=float, default=0.0)
     parser.add_argument("--max-unsolved-per-iter", type=int, default=15)
     parser.add_argument("--novel-task-weight", type=int, default=3)
     parser.add_argument("--seed", type=int, default=100)
@@ -528,6 +531,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         dirichlet_eps=args.dirichlet_eps,
         min_prior_prob=args.min_prior_prob,
         rollout_depth=args.rollout_depth,
+        rollout_temp=args.rollout_temp,
         max_unsolved_per_iter=args.max_unsolved_per_iter,
         novel_task_weight=args.novel_task_weight,
     )

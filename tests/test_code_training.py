@@ -216,7 +216,7 @@ def test_generate_supervised_selfplay_and_eval_smoke(
     cfg_path = _write_tiny_v3_config(tmp_path)
     buf_path = tmp_path / "code_data.jsonl"
 
-    # 1. generate_code_data with --exclude-tasks
+    # 1. generate_code_data with --exclude-tasks and --procedural-count
     generate_code_main(
         [
             "--out",
@@ -226,12 +226,21 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "--seed",
             "42",
             "--exclude-tasks",
-            "max_element,clamp_nonnegative",
+            "sum_of_squares,clamp_nonnegative,even_index_sum,max_element",
+            "--procedural-count",
+            "15",
+            "--procedural-seed",
+            "1337",
         ]
     )
+    gen_out = capsys.readouterr().out
+    assert "procedural=15" in gen_out
     records = load_code_trajectories(buf_path)
-    assert len(records) == 6
-    assert all(r.task_name not in ("max_element", "clamp_nonnegative") for r in records)
+    assert len(records) == 21
+    assert all(
+        r.task_name not in ("sum_of_squares", "clamp_nonnegative", "even_index_sum", "max_element")
+        for r in records
+    )
 
     # 2. train_code_supervised (1 epoch + 1 resumed epoch)
     sup_ckpt_dir = tmp_path / "ckpt_sup"
@@ -325,6 +334,8 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "0.03",
             "--rollout-depth",
             "4",
+            "--rollout-temp",
+            "1.2",
             "--max-unsolved-per-iter",
             "2",
             "--novel-task-weight",
@@ -367,6 +378,8 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "0.05",
             "--rollout-depth",
             "4",
+            "--rollout-temp",
+            "1.2",
             "--ood-tasks",
             "max_element",
             "--out-json",
@@ -384,6 +397,7 @@ def test_generate_supervised_selfplay_and_eval_smoke(
     assert report_data["c_puct"] == pytest.approx(2.5)
     assert report_data["min_prior_prob"] == pytest.approx(0.05)
     assert report_data["rollout_depth"] == 4
+    assert report_data["rollout_temp"] == pytest.approx(1.2)
     assert "ood_unseen" in report_data["quintessa"]
     assert "by_task" in report_data["uniform"]
     assert "by_task" in report_data["quintessa"]

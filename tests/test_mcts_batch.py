@@ -233,3 +233,63 @@ def test_mcts_rollout_depth_completes_multistep_code_synthesis_in_one_sim() -> N
         assert res.final_state is not None
         assert res.final_state.is_solved is True
         assert res.simulations_run == 1
+
+
+def test_mcts_rollout_temp_escapes_deterministic_wrong_habit() -> None:
+    gen = CodeProblemGenerator(seed=31)
+    prob = gen.generate_problem(task_name="sum_list", num_examples=3)
+    # Start 2 steps before solved (STMT_RETURN_EXPR -> EXPR_VAR_1)
+    root_state = CodeSynthesisState.from_problem(prob, max_steps=16)
+    for act in prob.reference_actions[:-2]:
+        root_state = root_state.apply_action(act)
+
+    policy_by_key: dict[str, Action] = {}
+    cur = CodeSynthesisState.from_problem(prob, max_steps=16)
+    for act in prob.reference_actions:
+        policy_by_key[cur.canonical_key] = act
+        cur = cur.apply_action(act)
+
+    def adversarial_eval(state: Any, actions: list[Action]) -> tuple[dict[Action, float], float]:
+        target = policy_by_key.get(state.canonical_key)
+        # On root, point to STMT_RETURN_EXPR; on rollout ply, give 1.0 to wrong_act
+        if state.canonical_key == root_state.canonical_key and target is not None:
+            priors = {act: (1.0 if act == target else 0.0) for act in actions}
+            return priors, 0.2
+        wrong_candidates = [a for a in actions if a != target]
+        wrong_act = wrong_candidates[0] if wrong_candidates else actions[0]
+        priors = {act: (1.0 if act == wrong_act else 0.0) for act in actions}
+        return priors, 0.2
+
+    def adversarial_batch_eval(states: list[Any]) -> list[tuple[dict[Action, float], float]]:
+        return [adversarial_eval(st, MCTS._state_legal_actions(st)) for st in states]
+
+    # With rollout_temp=0.0 and 1 sim, greedy rollout always takes wrong_act -> fails
+    cfg_1 = SearchConfig(num_simulations=1, c_puct=1.5, max_steps=16, stop_on_first_solve=True)
+    m_greedy = MCTS(evaluator=adversarial_eval, config=cfg_1, seed=7, rollout_depth=6, rollout_temp=0.0)
+    assert m_greedy.search(root_state).solved is False
+
+    # With rollout_temp=1.5, min_prior_prob=0.1, stochastic rollout escapes the 1.0 wrong habit
+    cfg_32 = SearchConfig(num_simulations=32, c_puct=1.5, max_steps=16, stop_on_first_solve=True)
+    m_stoch = MCTS(
+        evaluator=adversarial_eval,
+        config=cfg_32,
+        seed=7,
+        min_prior_prob=0.1,
+        rollout_depth=6,
+        rollout_temp=1.5,
+    )
+    res_single = m_stoch.search(root_state)
+    assert res_single.solved is True
+
+    m_stoch_batch = MCTS(
+        evaluator=adversarial_eval,
+        config=cfg_32,
+        seed=7,
+        min_prior_prob=0.1,
+        rollout_depth=6,
+        rollout_temp=1.5,
+    )
+    res_batch = m_stoch_batch.search_batch(
+        [root_state], num_simulations=32, batch_predict_fn=adversarial_batch_eval
+    )
+    assert res_batch[0].solved is True

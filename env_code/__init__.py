@@ -18,7 +18,7 @@ from env_code.tokenizer import (
     has_holes,
     make_initial_program_ast,
 )
-from env_code.verifier import CodeVerifyResult, verify_program
+from env_code.verifier import CodeVerifyResult, evaluate_program, verify_program
 
 __all__ = [
     "CODE_VOCAB",
@@ -32,6 +32,7 @@ __all__ = [
     "HOLE_STMT",
     "apply_code_rule",
     "encode_synthesis_state",
+    "evaluate_program",
     "find_holes",
     "get_legal_code_actions",
     "has_holes",

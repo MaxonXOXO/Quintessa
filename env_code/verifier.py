@@ -95,45 +95,19 @@ def _results_equal(actual: Any, expected: Any) -> bool:
     return actual == expected
 
 
-def verify_program(
-    tree: ast.AST,
-    io_examples: Sequence[tuple[Sequence[Any], Any]],
-    max_exec_steps: int = 5000,
-) -> CodeVerifyResult:
-    """Safely compile and verify an AST program against I/O examples in-process."""
-    total = len(io_examples)
+def _compile_safe_solve(tree: ast.AST) -> tuple[Any | None, str, str | None]:
+    """Validate, compile, and return (solve_fn, code_str, error_msg)."""
     try:
         code_str = ast.unparse(tree)
     except Exception as exc:
-        return CodeVerifyResult(
-            is_solved=False,
-            pass_ratio=0.0,
-            passed=0,
-            total=total,
-            code="",
-            error=f"Failed to unparse AST: {exc}",
-        )
+        return None, "", f"Failed to unparse AST: {exc}"
 
     if has_holes(tree):
-        return CodeVerifyResult(
-            is_solved=False,
-            pass_ratio=0.0,
-            passed=0,
-            total=total,
-            code=code_str,
-            error="Program contains unfilled AST holes",
-        )
+        return None, code_str, "Program contains unfilled AST holes"
 
     safety_err = _validate_ast_safety(tree)
     if safety_err is not None:
-        return CodeVerifyResult(
-            is_solved=False,
-            pass_ratio=0.0,
-            passed=0,
-            total=total,
-            code=code_str,
-            error=safety_err,
-        )
+        return None, code_str, safety_err
 
     try:
         repaired = ast.fix_missing_locations(copy.deepcopy(tree))
@@ -141,24 +115,78 @@ def verify_program(
         namespace: dict[str, Any] = {"__builtins__": dict(_SAFE_BUILTINS)}
         exec(compiled, namespace, namespace)
     except Exception as exc:
-        return CodeVerifyResult(
-            is_solved=False,
-            pass_ratio=0.0,
-            passed=0,
-            total=total,
-            code=code_str,
-            error=f"Compilation/exec failed: {exc}",
-        )
+        return None, code_str, f"Compilation/exec failed: {exc}"
 
     solve_fn = namespace.get("solve")
     if not callable(solve_fn):
+        return None, code_str, "Compiled module does not define callable solve()"
+
+    return solve_fn, code_str, None
+
+
+def _run_solve_step_limited(
+    solve_fn: Any,
+    raw_inputs: Sequence[Any],
+    max_exec_steps: int,
+) -> Any:
+    args = tuple(copy.deepcopy(x) for x in raw_inputs)
+    steps = 0
+
+    def _tracer(_frame: Any, event: str, _arg: Any) -> Any:
+        nonlocal steps
+        if event in ("line", "call"):
+            steps += 1
+            if steps > max_exec_steps:
+                raise _StepLimitExceeded(
+                    f"Execution exceeded max_exec_steps={max_exec_steps}"
+                )
+        return _tracer
+
+    old_trace = sys.gettrace()
+    try:
+        sys.settrace(_tracer)
+        return solve_fn(*args)
+    finally:
+        sys.settrace(old_trace)
+
+
+def evaluate_program(
+    tree: ast.AST,
+    inputs_list: Sequence[Sequence[Any]],
+    max_exec_steps: int = 5000,
+) -> tuple[list[Any] | None, str, str | None]:
+    """Execute a complete AST safely on inputs_list, returning (outputs, code, error)."""
+    solve_fn, code_str, err = _compile_safe_solve(tree)
+    if err is not None or solve_fn is None:
+        return None, code_str, err
+
+    outputs: list[Any] = []
+    for raw_inputs in inputs_list:
+        try:
+            outputs.append(
+                _run_solve_step_limited(solve_fn, raw_inputs, max_exec_steps)
+            )
+        except Exception as exc:
+            return None, code_str, f"{type(exc).__name__}: {exc}"
+    return outputs, code_str, None
+
+
+def verify_program(
+    tree: ast.AST,
+    io_examples: Sequence[tuple[Sequence[Any], Any]],
+    max_exec_steps: int = 5000,
+) -> CodeVerifyResult:
+    """Safely compile and verify an AST program against I/O examples in-process."""
+    total = len(io_examples)
+    solve_fn, code_str, err = _compile_safe_solve(tree)
+    if err is not None or solve_fn is None:
         return CodeVerifyResult(
             is_solved=False,
             pass_ratio=0.0,
             passed=0,
             total=total,
             code=code_str,
-            error="Compiled module does not define callable solve()",
+            error=err,
         )
 
     if total == 0:
@@ -175,33 +203,13 @@ def verify_program(
     first_error: str | None = None
 
     for raw_inputs, expected in io_examples:
-        args = tuple(copy.deepcopy(x) for x in raw_inputs)
-        steps = 0
-
-        def _tracer(_frame: Any, event: str, _arg: Any) -> Any:
-            nonlocal steps
-            if event in ("line", "call"):
-                steps += 1
-                if steps > max_exec_steps:
-                    raise _StepLimitExceeded(
-                        f"Execution exceeded max_exec_steps={max_exec_steps}"
-                    )
-            return _tracer
-
-        old_trace = sys.gettrace()
         try:
-            sys.settrace(_tracer)
-            actual = solve_fn(*args)
+            actual = _run_solve_step_limited(solve_fn, raw_inputs, max_exec_steps)
             if _results_equal(actual, expected):
                 passed += 1
-        except _StepLimitExceeded as exc:
-            if first_error is None:
-                first_error = str(exc)
         except Exception as exc:
             if first_error is None:
                 first_error = f"{type(exc).__name__}: {exc}"
-        finally:
-            sys.settrace(old_trace)
 
     pass_ratio = passed / total
     is_solved = passed == total

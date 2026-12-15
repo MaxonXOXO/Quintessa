@@ -87,6 +87,7 @@ def _run_batched_eval(
     prior_temp: float = 1.0,
     min_prior_prob: float = 0.0,
     rollout_depth: int = 0,
+    rollout_temp: float = 0.0,
 ) -> tuple[list[bool], list[float], list[int], list[float], list[float]]:
     if not problems:
         return [], [], [], [], []
@@ -108,6 +109,7 @@ def _run_batched_eval(
         prior_temp=prior_temp,
         min_prior_prob=min_prior_prob,
         rollout_depth=rollout_depth,
+        rollout_temp=rollout_temp,
     )
     results: list[SearchResult] = []
     for start in range(0, len(root_states), chunk):
@@ -195,6 +197,7 @@ def _evaluate_suite(
     prior_temp: float = 1.0,
     min_prior_prob: float = 0.0,
     rollout_depth: int = 0,
+    rollout_temp: float = 0.0,
 ) -> dict[str, Any]:
     per_tier: dict[str, Any] = {}
     raw_by_task: dict[str, dict[str, Any]] = {}
@@ -215,6 +218,7 @@ def _evaluate_suite(
             prior_temp=prior_temp,
             min_prior_prob=min_prior_prob,
             rollout_depth=rollout_depth,
+            rollout_temp=rollout_temp,
         )
         per_tier[str(tier)] = _summarize_code_bucket(
             t_solved, t_ratios, t_sims, t_s_scores, t_u_scores
@@ -245,6 +249,7 @@ def _evaluate_suite(
             prior_temp=prior_temp,
             min_prior_prob=min_prior_prob,
             rollout_depth=rollout_depth,
+            rollout_temp=rollout_temp,
         )
         out["ood_unseen"] = _summarize_code_bucket(
             o_solved, o_ratios, o_sims, o_s_scores, o_u_scores
@@ -344,6 +349,7 @@ def evaluate_code_benchmark(
     c_puct: float | None = None,
     min_prior_prob: float = 0.0,
     rollout_depth: int = 0,
+    rollout_temp: float = 0.0,
 ) -> dict[str, Any]:
     """Run held-out batched evaluation comparing Uniform MCTS vs Quintessa v3."""
     raw_cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -412,6 +418,7 @@ def evaluate_code_benchmark(
         prior_temp=float(prior_temp),
         min_prior_prob=float(min_prior_prob),
         rollout_depth=int(rollout_depth),
+        rollout_temp=float(rollout_temp),
     )
 
     report: dict[str, Any] = {
@@ -423,6 +430,7 @@ def evaluate_code_benchmark(
         "prior_temp": float(prior_temp),
         "min_prior_prob": float(min_prior_prob),
         "rollout_depth": int(rollout_depth),
+        "rollout_temp": float(rollout_temp),
         "c_puct": float(quintessa_search_cfg.c_puct),
         "ood_tasks": ood_list,
         "uniform": uniform_metrics,
@@ -456,6 +464,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--c-puct", type=float, default=None)
     parser.add_argument("--min-prior-prob", type=float, default=0.0)
     parser.add_argument("--rollout-depth", type=int, default=0)
+    parser.add_argument("--rollout-temp", type=float, default=0.0)
     return parser.parse_args(argv)
 
 
@@ -476,6 +485,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         c_puct=args.c_puct,
         min_prior_prob=args.min_prior_prob,
         rollout_depth=args.rollout_depth,
+        rollout_temp=args.rollout_temp,
     )
 
 

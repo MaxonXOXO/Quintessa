@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 import torch
 
-from data_code.generator import CodeProblemGenerator, CodeSynthesisProblem
+from data_code.generator import CodeProblemGenerator, CodeSynthesisProblem, _TASK_BY_NAME
+from data_code.procedural import ProceduralCodeGenerator
 from env_code.rules import (
     BOOL_RULES,
     CodeRuleID,
@@ -231,3 +232,30 @@ def test_quintessa_system_one_v3_config_forward_pass() -> None:
     assert out.choice_probs.shape == (1, len(tids) * cfg.num_rules)
     assert out.score.shape == (1,)
     assert 0.0 <= float(out.score[0].item()) <= 1.0
+
+
+def test_procedural_code_generator_diversity_and_ood_guard() -> None:
+    excluded = {"sum_of_squares", "clamp_nonnegative", "even_index_sum"}
+    proc_gen = ProceduralCodeGenerator(seed=42)
+    probs = proc_gen.generate(count=25, exclude_tasks=excluded)
+
+    assert len(probs) == 25
+    assert len({p.reference_code for p in probs}) == 25
+    assert any(
+        any(rid == CodeRuleID.STMT_IF_ELSE for _, rid in p.reference_actions)
+        for p in probs
+    )
+
+    for p in probs:
+        assert p.tier in (1, 2, 3)
+        assert p.task_name.startswith("proc_")
+        # Non-constant check
+        outputs = [out for _, out in p.io_examples]
+        assert not all(out == outputs[0] for out in outputs[1:])
+        # Verified check
+        assert verify_program(ast.parse(p.reference_code), p.io_examples).is_solved is True
+        # Anti-leakage check: outputs must not match any excluded task on all probes
+        for ex_name in excluded:
+            spec = _TASK_BY_NAME[ex_name]
+            ref_outs = [spec.reference_fn(list(inp[0])) for inp, _ in p.io_examples]
+            assert outputs != ref_outs
