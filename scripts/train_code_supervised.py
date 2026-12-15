@@ -38,6 +38,7 @@ def train_code_supervised(
     amp_dtype: str = "auto",
     seed: int = 42,
     resume: bool = False,
+    label_smoothing: float = 0.05,
 ) -> dict[str, Any]:
     """Run AMP-accelerated supervised training on CodeTrajectoryRecords."""
     if not buffer_path.exists():
@@ -139,6 +140,7 @@ def train_code_supervised(
                         legal_mask=legal_mask,
                         target_score=target_score,
                         score_loss_weight=train_cfg.score_loss_weight,
+                        label_smoothing=label_smoothing,
                     )
             else:
                 out = model(
@@ -154,6 +156,7 @@ def train_code_supervised(
                     legal_mask=legal_mask,
                     target_score=target_score,
                     score_loss_weight=train_cfg.score_loss_weight,
+                    label_smoothing=label_smoothing,
                 )
 
             if use_scaler:
@@ -249,6 +252,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--amp-dtype", choices=("auto", "bf16", "fp16", "none"), default="auto"
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--label-smoothing", type=float, default=0.05)
     parser.add_argument("--resume", action="store_true")
     return parser.parse_args(argv)
 
@@ -265,6 +269,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         amp_dtype=args.amp_dtype,
         seed=args.seed,
         resume=args.resume,
+        label_smoothing=args.label_smoothing,
     )
 
 

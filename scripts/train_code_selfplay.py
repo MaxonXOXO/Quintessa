@@ -205,6 +205,7 @@ def run_code_selfplay(
     c_puct: float = 2.5,
     dirichlet_alpha: float = 0.3,
     dirichlet_eps: float = 0.25,
+    min_prior_prob: float = 0.03,
     max_unsolved_per_iter: int = 15,
     novel_task_weight: int = 3,
 ) -> dict[str, Any]:
@@ -307,6 +308,7 @@ def run_code_selfplay(
             prior_temp=float(prior_temp),
             dirichlet_alpha=float(dirichlet_alpha),
             dirichlet_eps=float(dirichlet_eps),
+            min_prior_prob=float(min_prior_prob),
         )
         all_results: list[SearchResult] = []
         chunk = max(1, int(mcts_batch_size))
@@ -489,6 +491,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--c-puct", type=float, default=2.5)
     parser.add_argument("--dirichlet-alpha", type=float, default=0.3)
     parser.add_argument("--dirichlet-eps", type=float, default=0.25)
+    parser.add_argument("--min-prior-prob", type=float, default=0.03)
     parser.add_argument("--max-unsolved-per-iter", type=int, default=15)
     parser.add_argument("--novel-task-weight", type=int, default=3)
     parser.add_argument("--seed", type=int, default=100)
@@ -520,6 +523,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         c_puct=args.c_puct,
         dirichlet_alpha=args.dirichlet_alpha,
         dirichlet_eps=args.dirichlet_eps,
+        min_prior_prob=args.min_prior_prob,
         max_unsolved_per_iter=args.max_unsolved_per_iter,
         novel_task_weight=args.novel_task_weight,
     )

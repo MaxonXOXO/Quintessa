@@ -128,6 +128,7 @@ class MCTS:
         prior_temp: float = 1.0,
         dirichlet_alpha: float = 0.0,
         dirichlet_eps: float = 0.0,
+        min_prior_prob: float = 0.0,
     ) -> None:
         if prior_temp <= 0.0:
             raise ValueError(f"prior_temp must be > 0, got {prior_temp}")
@@ -135,12 +136,15 @@ class MCTS:
             raise ValueError(f"dirichlet_alpha must be >= 0, got {dirichlet_alpha}")
         if not (0.0 <= dirichlet_eps <= 1.0):
             raise ValueError(f"dirichlet_eps must be in [0, 1], got {dirichlet_eps}")
+        if not (0.0 <= min_prior_prob <= 1.0):
+            raise ValueError(f"min_prior_prob must be in [0, 1], got {min_prior_prob}")
 
         self.evaluator = evaluator
         self.config = config
         self.prior_temp = float(prior_temp)
         self.dirichlet_alpha = float(dirichlet_alpha)
         self.dirichlet_eps = float(dirichlet_eps)
+        self.min_prior_prob = float(min_prior_prob)
         self._rng = np.random.default_rng(seed)
         self.rng = random.Random(seed)
 
@@ -211,6 +215,12 @@ class MCTS:
                 noise = [1.0 / len(priors)] * len(priors)
             eps = self.dirichlet_eps
             priors = [(1.0 - eps) * p + eps * n for p, n in zip(priors, noise)]
+
+        if self.min_prior_prob > 0.0 and len(priors) > 1:
+            floor = min(self.min_prior_prob, 1.0 / len(priors))
+            floored = [max(p, floor) for p in priors]
+            f_total = sum(floored)
+            priors = [p / f_total for p in floored]
 
         return priors
 

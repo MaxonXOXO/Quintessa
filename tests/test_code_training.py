@@ -173,11 +173,41 @@ def test_code_step_dataset_negative_samples_and_loss(tmp_path: Path) -> None:
         target_action_idx=neg_batch["target_action_idx"],
         legal_mask=neg_batch["legal_mask"],
         target_score=neg_batch["target_score"],
+        label_smoothing=0.05,
     )
     assert torch.isfinite(total_loss)
     assert float(choice_loss.item()) == pytest.approx(0.0)
     assert float(acc.item()) == pytest.approx(0.0)
     assert torch.isfinite(score_loss)
+
+    # Positive samples with label_smoothing=0.05 produce finite loss distinct from 0.0
+    pos_samples = [s for s in ds.samples if s["target_action_idx"] >= 0]
+    pos_batch = collate_code_batch(
+        pos_samples[:2], max_seq_len=cfg.max_seq_len, num_rules=cfg.num_rules
+    )
+    pos_out = model(
+        token_ids=pos_batch["token_ids"],
+        depths=pos_batch["depths"],
+        parent_indices=pos_batch["parent_indices"],
+        attention_mask=pos_batch["attention_mask"],
+        legal_mask=pos_batch["legal_mask"],
+    )
+    _, c_no_smooth, _, _ = compute_code_loss(
+        pos_out,
+        target_action_idx=pos_batch["target_action_idx"],
+        legal_mask=pos_batch["legal_mask"],
+        target_score=pos_batch["target_score"],
+        label_smoothing=0.0,
+    )
+    _, c_smooth, _, _ = compute_code_loss(
+        pos_out,
+        target_action_idx=pos_batch["target_action_idx"],
+        legal_mask=pos_batch["legal_mask"],
+        target_score=pos_batch["target_score"],
+        label_smoothing=0.05,
+    )
+    assert torch.isfinite(c_smooth)
+    assert float(c_smooth.item()) != pytest.approx(float(c_no_smooth.item()))
 
 
 def test_generate_supervised_selfplay_and_eval_smoke(
@@ -221,6 +251,8 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "cpu",
             "--amp-dtype",
             "none",
+            "--label-smoothing",
+            "0.05",
         ]
     )
     assert (sup_ckpt_dir / "latest.pt").is_file()
@@ -289,6 +321,8 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "0.3",
             "--dirichlet-eps",
             "0.25",
+            "--min-prior-prob",
+            "0.03",
             "--max-unsolved-per-iter",
             "2",
             "--novel-task-weight",
@@ -327,6 +361,8 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "2.0",
             "--c-puct",
             "2.5",
+            "--min-prior-prob",
+            "0.05",
             "--ood-tasks",
             "max_element",
             "--out-json",
@@ -342,6 +378,7 @@ def test_generate_supervised_selfplay_and_eval_smoke(
     report_data = json.loads(report_path.read_text(encoding="utf-8"))
     assert report_data["prior_temp"] == pytest.approx(2.0)
     assert report_data["c_puct"] == pytest.approx(2.5)
+    assert report_data["min_prior_prob"] == pytest.approx(0.05)
     assert "ood_unseen" in report_data["quintessa"]
     assert "by_task" in report_data["uniform"]
     assert "by_task" in report_data["quintessa"]

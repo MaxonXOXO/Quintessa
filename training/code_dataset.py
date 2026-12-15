@@ -275,6 +275,7 @@ def compute_code_loss(
     legal_mask: torch.Tensor,
     target_score: torch.Tensor,
     score_loss_weight: float = 1.0,
+    label_smoothing: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute masked Choice cross-entropy (ignoring target_action_idx == -1) + Score MSE."""
     batch_size, seq_len, num_rules = output.choice_logits.shape
@@ -289,6 +290,7 @@ def compute_code_loss(
         choice_loss = F.cross_entropy(
             masked_logits[valid_choice],
             target_action_idx[valid_choice],
+            label_smoothing=float(label_smoothing),
         )
         with torch.no_grad():
             preds = masked_logits[valid_choice].argmax(dim=-1)

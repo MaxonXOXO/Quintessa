@@ -161,3 +161,22 @@ def test_mcts_prior_temp_and_root_dirichlet_determinism() -> None:
     assert sum(root_a) == pytest.approx(1.0)
     assert root_a != pytest.approx(soft_priors)
     assert non_root == pytest.approx(soft_priors)
+
+
+def test_mcts_min_prior_prob_floor_at_non_root_depth() -> None:
+    cfg = SearchConfig(num_simulations=8, c_puct=1.5, max_steps=16)
+    extreme = [1.0, 1e-9, 1e-9]
+
+    m_floor = MCTS(
+        evaluator=_uniform_eval,
+        config=cfg,
+        seed=42,
+        min_prior_prob=0.05,
+    )
+    floored = m_floor._prepare_priors(extreme, is_root=False)
+    assert sum(floored) == pytest.approx(1.0)
+    # 0.05 / (1.0 + 0.05 + 0.05) = 0.0454545... (up to renormalization)
+    expected_min = 0.05 / 1.10
+    assert floored[1] == pytest.approx(expected_min, abs=1e-6)
+    assert floored[2] == pytest.approx(expected_min, abs=1e-6)
+    assert floored[0] > floored[1]
