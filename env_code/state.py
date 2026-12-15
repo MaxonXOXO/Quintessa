@@ -124,6 +124,27 @@ class CodeSynthesisState:
             verify_result=None,
         )
 
+    @classmethod
+    def from_problem(
+        cls,
+        problem_or_io: Any,
+        max_steps: int = 24,
+        max_depth: int = 12,
+        max_exec_steps: int = 5000,
+    ) -> CodeSynthesisState:
+        """Create an initial CodeSynthesisState from a CodeSynthesisProblem or I/O list."""
+        io_examples = (
+            problem_or_io.io_examples
+            if hasattr(problem_or_io, "io_examples")
+            else problem_or_io
+        )
+        return cls.from_io(
+            io_examples=io_examples,
+            max_steps=max_steps,
+            max_depth=max_depth,
+            max_exec_steps=max_exec_steps,
+        )
+
     @property
     def step_count(self) -> int:
         """Alias for step matching IntegralState."""
@@ -181,20 +202,40 @@ class CodeSynthesisState:
             verify_result=v_res,
         )
 
-    def to_tensors(
+    def to_tensors_with_paths(
         self,
         max_io_examples: int = 4,
         max_list_items: int = 8,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Serialize state into int64 numpy arrays (token_ids, depths, parent_indices)."""
-        tids, depths, parents, _ = encode_synthesis_state_with_paths(
+        max_seq_len: int | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[tuple[int, ...], int]]:
+        """Serialize state into numpy arrays and return AST node_path -> position map."""
+        tids, depths, parents, path_to_pos = encode_synthesis_state_with_paths(
             io_examples=self.io_examples,
             partial_ast=self.tree,
             max_io_examples=max_io_examples,
             max_list_items=max_list_items,
         )
+        if max_seq_len is not None and len(tids) > max_seq_len:
+            raise ValueError(
+                f"Encoded state length {len(tids)} exceeds max_seq_len {max_seq_len}"
+            )
         return (
             np.asarray(tids, dtype=np.int64),
             np.asarray(depths, dtype=np.int64),
             np.asarray(parents, dtype=np.int64),
+            path_to_pos,
         )
+
+    def to_tensors(
+        self,
+        max_io_examples: int = 4,
+        max_list_items: int = 8,
+        max_seq_len: int | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Serialize state into int64 numpy arrays (token_ids, depths, parent_indices)."""
+        tids, depths, parents, _ = self.to_tensors_with_paths(
+            max_io_examples=max_io_examples,
+            max_list_items=max_list_items,
+            max_seq_len=max_seq_len,
+        )
+        return tids, depths, parents

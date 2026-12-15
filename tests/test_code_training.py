@@ -1,0 +1,321 @@
+"""CPU unit & smoke tests for Quintessa v3 Step 2 training, self-play, and eval."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import sympy as sp
+import torch
+import yaml
+
+from data_code.generator import CodeProblemGenerator
+from env.state import IntegralState
+from env_code.rules import CodeRuleID
+from env_code.state import CodeSynthesisState
+from env_code.tokenizer import CODE_VOCAB
+from model.heads import QuintessaSystemOne
+from model.transformer import ModelConfig
+from scripts.eval_code_bench import main as eval_code_main
+from scripts.generate_code_data import main as generate_code_main
+from scripts.train_code_selfplay import main as selfplay_code_main
+from scripts.train_code_supervised import main as supervised_code_main
+from training.code_dataset import (
+    CodeStepDataset,
+    CodeTrajectoryRecord,
+    collate_code_batch,
+    compute_code_loss,
+    load_code_trajectories,
+    save_code_trajectories,
+)
+
+
+def _write_tiny_v3_config(tmp_path: Path) -> Path:
+    cfg_data = {
+        "model": {
+            "vocab_size": len(CODE_VOCAB),
+            "num_rules": len(CodeRuleID),
+            "d_model": 32,
+            "n_heads": 2,
+            "n_layers": 1,
+            "d_ff": 64,
+            "max_seq_len": 256,
+            "max_depth": 16,
+            "dropout": 0.0,
+        },
+        "training": {
+            "batch_size": 4,
+            "lr": 1.0e-3,
+            "weight_decay": 1.0e-2,
+            "score_loss_weight": 1.0,
+            "value_discount": 0.92,
+            "grad_clip": 1.0,
+        },
+        "search": {
+            "num_simulations": 4,
+            "c_puct": 1.5,
+            "max_steps": 16,
+        },
+        "curriculum": {
+            "tiers": [1, 2, 3],
+        },
+    }
+    cfg_path = tmp_path / "v3_tiny.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg_data), encoding="utf-8")
+    return cfg_path
+
+
+def test_predict_states_batch_parity_with_predict_state(tmp_path: Path) -> None:
+    cfg_path = _write_tiny_v3_config(tmp_path)
+    cfg = ModelConfig.from_yaml(cfg_path)
+    torch.manual_seed(0)
+    model = QuintessaSystemOne(cfg)
+    model.eval()
+
+    gen = CodeProblemGenerator(seed=7)
+    p1 = gen.generate_problem(task_name="sum_list", num_examples=2)
+    p2 = gen.generate_problem(task_name="filter_positive", num_examples=4)
+
+    s1 = CodeSynthesisState.from_problem(p1)
+    s2 = CodeSynthesisState.from_problem(p2).apply_action(p2.reference_actions[0])
+
+    single_1 = model.predict_state(s1)
+    single_2 = model.predict_state(s2)
+    batched = model.predict_states_batch([s1, s2])
+
+    assert len(batched) == 2
+    for single, batch_out in ((single_1, batched[0]), (single_2, batched[1])):
+        s_probs, s_score = single
+        b_probs, b_score = batch_out
+        assert b_score == pytest.approx(s_score, abs=1e-5)
+        assert set(b_probs.keys()) == set(s_probs.keys())
+        for act in s_probs:
+            assert b_probs[act] == pytest.approx(s_probs[act], abs=1e-5)
+
+    # Also verify IntegralState works in predict_states_batch
+    x = sp.Symbol("x")
+    int_st = IntegralState.from_integrand(x**2, var=x)
+    int_single = model.predict_state(int_st)
+    int_batch = model.predict_states_batch([int_st])[0]
+    assert int_batch[1] == pytest.approx(int_single[1], abs=1e-5)
+    assert model.predict_states_batch([]) == []
+
+
+def test_code_step_dataset_negative_samples_and_loss(tmp_path: Path) -> None:
+    cfg_path = _write_tiny_v3_config(tmp_path)
+    cfg = ModelConfig.from_yaml(cfg_path)
+    gen = CodeProblemGenerator(seed=19)
+    prob = gen.generate_problem(task_name="sum_list", num_examples=3)
+
+    pos_rec = CodeTrajectoryRecord(
+        problem_id=prob.problem_id,
+        tier=prob.tier,
+        task_name=prob.task_name,
+        io_examples=prob.io_examples,
+        actions=[([int(i) for i in p], int(r)) for p, r in prob.reference_actions],
+        solved=True,
+        final_pass_ratio=1.0,
+    )
+    neg_rec = CodeTrajectoryRecord(
+        problem_id="neg_001",
+        tier=1,
+        task_name="sum_list",
+        io_examples=prob.io_examples,
+        actions=[([0, 1, 0], int(CodeRuleID.STMT_ASSIGN_VAR1_ZERO))],
+        solved=False,
+        final_pass_ratio=0.5,
+    )
+    dead_end_rec = CodeTrajectoryRecord(
+        problem_id="dead_001",
+        tier=1,
+        task_name="sum_list",
+        io_examples=prob.io_examples,
+        actions=[],
+        solved=False,
+        final_pass_ratio=0.0,
+    )
+
+    jsonl_path = tmp_path / "trajs.jsonl"
+    save_code_trajectories(jsonl_path, [pos_rec, neg_rec, dead_end_rec])
+    assert not jsonl_path.with_name(f"{jsonl_path.name}.tmp").exists()
+
+    loaded = load_code_trajectories(jsonl_path)
+    assert len(loaded) == 3
+
+    ds = CodeStepDataset(
+        loaded,
+        max_seq_len=cfg.max_seq_len,
+        num_rules=cfg.num_rules,
+        value_discount=0.92,
+    )
+    assert len(ds) == len(prob.reference_actions) + 2
+
+    neg_samples = [s for s in ds.samples if s["target_action_idx"] == -1]
+    assert len(neg_samples) == 2
+    assert neg_samples[0]["target_score"] == pytest.approx(0.25)
+    assert neg_samples[1]["target_score"] == pytest.approx(0.0)
+
+    # Purely negative batch must compute finite loss without NaNs
+    model = QuintessaSystemOne(cfg)
+    neg_batch = collate_code_batch(
+        neg_samples, max_seq_len=cfg.max_seq_len, num_rules=cfg.num_rules
+    )
+    out = model(
+        token_ids=neg_batch["token_ids"],
+        depths=neg_batch["depths"],
+        parent_indices=neg_batch["parent_indices"],
+        attention_mask=neg_batch["attention_mask"],
+        legal_mask=neg_batch["legal_mask"],
+    )
+    total_loss, choice_loss, score_loss, acc = compute_code_loss(
+        out,
+        target_action_idx=neg_batch["target_action_idx"],
+        legal_mask=neg_batch["legal_mask"],
+        target_score=neg_batch["target_score"],
+    )
+    assert torch.isfinite(total_loss)
+    assert float(choice_loss.item()) == pytest.approx(0.0)
+    assert float(acc.item()) == pytest.approx(0.0)
+    assert torch.isfinite(score_loss)
+
+
+def test_generate_supervised_selfplay_and_eval_smoke(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg_path = _write_tiny_v3_config(tmp_path)
+    buf_path = tmp_path / "code_data.jsonl"
+
+    # 1. generate_code_data with --exclude-tasks
+    generate_code_main(
+        [
+            "--out",
+            str(buf_path),
+            "--problems-per-tier",
+            "2",
+            "--seed",
+            "42",
+            "--exclude-tasks",
+            "max_element,clamp_nonnegative",
+        ]
+    )
+    records = load_code_trajectories(buf_path)
+    assert len(records) == 6
+    assert all(r.task_name not in ("max_element", "clamp_nonnegative") for r in records)
+
+    # 2. train_code_supervised (1 epoch + 1 resumed epoch)
+    sup_ckpt_dir = tmp_path / "ckpt_sup"
+    supervised_code_main(
+        [
+            "--config",
+            str(cfg_path),
+            "--ckpt-dir",
+            str(sup_ckpt_dir),
+            "--buffer-path",
+            str(buf_path),
+            "--epochs",
+            "1",
+            "--batch-size",
+            "8",
+            "--device",
+            "cpu",
+            "--amp-dtype",
+            "none",
+        ]
+    )
+    assert (sup_ckpt_dir / "latest.pt").is_file()
+    assert (sup_ckpt_dir / "best.pt").is_file()
+
+    supervised_code_main(
+        [
+            "--config",
+            str(cfg_path),
+            "--ckpt-dir",
+            str(sup_ckpt_dir),
+            "--buffer-path",
+            str(buf_path),
+            "--epochs",
+            "2",
+            "--batch-size",
+            "8",
+            "--device",
+            "cpu",
+            "--amp-dtype",
+            "none",
+            "--resume",
+        ]
+    )
+    sup_out = capsys.readouterr().out
+    assert "[Epoch 2/2]" in sup_out
+
+    # 3. train_code_selfplay (1 iteration on CPU)
+    sp_ckpt_dir = tmp_path / "ckpt_sp"
+    sp_buf_dir = tmp_path / "buf_sp"
+    selfplay_code_main(
+        [
+            "--config",
+            str(cfg_path),
+            "--ckpt-dir",
+            str(sp_ckpt_dir),
+            "--buffer-dir",
+            str(sp_buf_dir),
+            "--init-ckpt",
+            str(sup_ckpt_dir / "best.pt"),
+            "--init-buffer",
+            str(buf_path),
+            "--iterations",
+            "1",
+            "--problems-per-tier",
+            "1",
+            "--simulations",
+            "4",
+            "--mcts-batch-size",
+            "2",
+            "--train-epochs-per-iter",
+            "1",
+            "--batch-size",
+            "8",
+            "--device",
+            "cpu",
+            "--amp-dtype",
+            "none",
+            "--exclude-tasks",
+            "max_element",
+        ]
+    )
+    assert (sp_ckpt_dir / "latest.pt").is_file()
+    assert (sp_buf_dir / "code_replay_buffer.jsonl").is_file()
+
+    # 4. eval_code_bench with --ood-tasks and --out-json
+    report_path = tmp_path / "eval_report.json"
+    eval_code_main(
+        [
+            "--config",
+            str(cfg_path),
+            "--ckpt",
+            str(sp_ckpt_dir / "latest.pt"),
+            "--eval-seed",
+            "999999",
+            "--problems-per-tier",
+            "2",
+            "--simulations",
+            "4",
+            "--mcts-batch-size",
+            "2",
+            "--device",
+            "cpu",
+            "--amp-dtype",
+            "none",
+            "--ood-tasks",
+            "max_element",
+            "--out-json",
+            str(report_path),
+        ]
+    )
+    eval_out = capsys.readouterr().out
+    assert "Uniform MCTS" in eval_out
+    assert "Quintessa v3" in eval_out
+    assert "OOD Unseen" in eval_out
+    assert report_path.is_file()
+    report_data = json.loads(report_path.read_text(encoding="utf-8"))
+    assert "ood_unseen" in report_data["quintessa"]

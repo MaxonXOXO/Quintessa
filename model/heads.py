@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -10,6 +11,7 @@ import torch.nn as nn
 from env.rules import RuleID, get_legal_actions
 from env.state import IntegralState
 from env.tokenizer import encode_expr
+from env_code.tokenizer import encode_synthesis_state_with_paths
 from model.transformer import ModelConfig, TreeAwarePrefixTransformer
 
 
@@ -121,12 +123,69 @@ class QuintessaSystemOne(nn.Module):
             score=score,
         )
 
+    def _encode_state_for_inference(
+        self,
+        state: Any,
+        legal_actions: list[Any] | None = None,
+    ) -> tuple[Any, Any, Any, dict[tuple[int, ...], int], list[tuple[tuple[int, ...], Any]]]:
+        if isinstance(state, IntegralState):
+            actions = get_legal_actions(state) if legal_actions is None else legal_actions
+            tok = encode_expr(state.expr, add_cls=True)
+            seq_len = len(tok)
+            if seq_len > self.config.max_seq_len:
+                raise ValueError(
+                    f"Encoded state length {seq_len} exceeds max_seq_len {self.config.max_seq_len}"
+                )
+            path_to_pos: dict[tuple[int, ...], int] = {}
+            for pos, ref in enumerate(tok.node_refs):
+                if ref is not None:
+                    path_to_pos[ref.ast_path] = pos
+            filtered_actions = [
+                (ast_path, RuleID(int(rule_id)))
+                for ast_path, rule_id in actions
+                if 0 <= int(rule_id) < self.config.num_rules
+            ]
+            return (
+                tok.token_ids,
+                tok.depths,
+                tok.parent_indices,
+                path_to_pos,
+                filtered_actions,
+            )
+
+        actions = state.get_legal_actions() if legal_actions is None else legal_actions
+        token_ids, depths, parent_indices = state.to_tensors(
+            max_seq_len=self.config.max_seq_len
+        )
+        seq_len = len(token_ids)
+        if seq_len > self.config.max_seq_len:
+            raise ValueError(
+                f"Encoded state length {seq_len} exceeds max_seq_len {self.config.max_seq_len}"
+            )
+        _, _, _, path_to_pos = encode_synthesis_state_with_paths(
+            io_examples=state.io_examples,
+            partial_ast=state.tree,
+        )
+        filtered_actions = [
+            (ast_path, rule_id)
+            for ast_path, rule_id in actions
+            if 0 <= int(rule_id) < self.config.num_rules
+        ]
+        return token_ids, depths, parent_indices, path_to_pos, filtered_actions
+
     def predict_state(
         self,
-        state: IntegralState,
-        legal_actions: list[tuple[tuple[int, ...], RuleID]] | None = None,
-    ) -> tuple[dict[tuple[tuple[int, ...], RuleID], float], float]:
-        """Evaluate a single IntegralState and return (action_probs, score)."""
+        state: Any,
+        legal_actions: list[Any] | None = None,
+    ) -> tuple[dict[tuple[tuple[int, ...], Any], float], float]:
+        """Evaluate a single IntegralState or CodeSynthesisState and return (action_probs, score)."""
+        if not isinstance(state, IntegralState):
+            if legal_actions is None:
+                return self.predict_states_batch([state])[0]
+            # Respect explicit legal_actions override for single-state evaluation
+            encoded = [self._encode_state_for_inference(state, legal_actions=legal_actions)]
+            return self._run_batched_inference(encoded, amp_dtype=None)[0]
+
         actions = get_legal_actions(state) if legal_actions is None else legal_actions
         tok = encode_expr(state.expr, add_cls=True)
         seq_len = len(tok)
@@ -181,13 +240,116 @@ class QuintessaSystemOne(nn.Module):
             return {}, score_val
 
         probs_2d = out.choice_probs[0].view(seq_len, self.config.num_rules).detach().cpu()
-        action_probs: dict[tuple[tuple[int, ...], RuleID], float] = {}
+        action_probs: dict[tuple[tuple[int, ...], Any], float] = {}
         for ast_path, rid in filtered_actions:
             pos = path_to_pos.get(ast_path)
             prob = float(probs_2d[pos, int(rid)].item()) if pos is not None else 0.0
             action_probs[(ast_path, rid)] = prob
 
         return action_probs, score_val
+
+    def _run_batched_inference(
+        self,
+        encoded_items: list[
+            tuple[Any, Any, Any, dict[tuple[int, ...], int], list[tuple[tuple[int, ...], Any]]]
+        ],
+        amp_dtype: torch.dtype | None = None,
+    ) -> list[tuple[dict[tuple[tuple[int, ...], Any], float], float]]:
+        batch_size = len(encoded_items)
+        if batch_size == 0:
+            return []
+
+        max_len = max(len(item[0]) for item in encoded_items)
+        device = next(self.parameters()).device
+
+        token_ids = torch.zeros((batch_size, max_len), dtype=torch.long)
+        depths = torch.zeros((batch_size, max_len), dtype=torch.long)
+        parent_indices = torch.full((batch_size, max_len), -1, dtype=torch.long)
+        attention_mask = torch.zeros((batch_size, max_len), dtype=torch.bool)
+        legal_mask = torch.zeros(
+            (batch_size, max_len, self.config.num_rules), dtype=torch.bool
+        )
+
+        for b, (tids, deps, parents, path_to_pos, filtered_actions) in enumerate(
+            encoded_items
+        ):
+            seq_len = len(tids)
+            token_ids[b, :seq_len] = torch.tensor(tids, dtype=torch.long)
+            depths[b, :seq_len] = torch.tensor(deps, dtype=torch.long)
+            parent_indices[b, :seq_len] = torch.tensor(parents, dtype=torch.long)
+            attention_mask[b, :seq_len] = True
+            for ast_path, rid in filtered_actions:
+                pos = path_to_pos.get(ast_path)
+                if pos is not None and pos < seq_len:
+                    legal_mask[b, pos, int(rid)] = True
+
+        token_ids = token_ids.to(device)
+        depths = depths.to(device)
+        parent_indices = parent_indices.to(device)
+        attention_mask = attention_mask.to(device)
+        legal_mask = legal_mask.to(device)
+
+        was_training = self.training
+        self.eval()
+        try:
+            with torch.no_grad():
+                if amp_dtype is not None and device.type == "cuda":
+                    with torch.amp.autocast(device_type="cuda", dtype=amp_dtype):
+                        out = self.forward(
+                            token_ids=token_ids,
+                            depths=depths,
+                            parent_indices=parent_indices,
+                            attention_mask=attention_mask,
+                            legal_mask=legal_mask,
+                        )
+                else:
+                    out = self.forward(
+                        token_ids=token_ids,
+                        depths=depths,
+                        parent_indices=parent_indices,
+                        attention_mask=attention_mask,
+                        legal_mask=legal_mask,
+                    )
+        finally:
+            self.train(was_training)
+
+        scores_cpu = out.score.float().detach().cpu()
+        probs_cpu = (
+            out.choice_probs.float()
+            .view(batch_size, max_len, self.config.num_rules)
+            .detach()
+            .cpu()
+        )
+
+        results: list[tuple[dict[tuple[tuple[int, ...], Any], float], float]] = []
+        for b, (_, _, _, path_to_pos, filtered_actions) in enumerate(encoded_items):
+            score_val = float(scores_cpu[b].item())
+            if not filtered_actions:
+                results.append(({}, score_val))
+                continue
+            action_probs: dict[tuple[tuple[int, ...], Any], float] = {}
+            for ast_path, rid in filtered_actions:
+                pos = path_to_pos.get(ast_path)
+                prob = (
+                    float(probs_cpu[b, pos, int(rid)].item())
+                    if pos is not None and pos < max_len
+                    else 0.0
+                )
+                action_probs[(ast_path, rid)] = prob
+            results.append((action_probs, score_val))
+
+        return results
+
+    def predict_states_batch(
+        self,
+        states: list[Any],
+        amp_dtype: torch.dtype | None = None,
+    ) -> list[tuple[dict[tuple[tuple[int, ...], Any], float], float]]:
+        """Batch-evaluate IntegralState or CodeSynthesisState objects in one forward pass."""
+        if not states:
+            return []
+        encoded_items = [self._encode_state_for_inference(st) for st in states]
+        return self._run_batched_inference(encoded_items, amp_dtype=amp_dtype)
 
     def count_parameters(self) -> int:
         """Return total number of trainable parameters."""
