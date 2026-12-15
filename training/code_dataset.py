@@ -278,8 +278,12 @@ def compute_code_loss(
     label_smoothing: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute masked Choice cross-entropy (ignoring target_action_idx == -1) + Score MSE."""
+    eps = float(label_smoothing)
+    if not (0.0 <= eps <= 1.0):
+        raise ValueError(f"label_smoothing must be in [0, 1], got {label_smoothing}")
+
     batch_size, seq_len, num_rules = output.choice_logits.shape
-    flat_logits = output.choice_logits.reshape(batch_size, seq_len * num_rules)
+    flat_logits = output.choice_logits.float().reshape(batch_size, seq_len * num_rules)
     flat_mask = legal_mask.to(dtype=torch.bool, device=flat_logits.device).reshape(
         batch_size, seq_len * num_rules
     )
@@ -287,17 +291,32 @@ def compute_code_loss(
 
     valid_choice = target_action_idx >= 0
     if bool(valid_choice.any().item()):
-        choice_loss = F.cross_entropy(
-            masked_logits[valid_choice],
-            target_action_idx[valid_choice],
-            label_smoothing=float(label_smoothing),
-        )
+        valid_logits = masked_logits[valid_choice]
+        valid_targets = target_action_idx[valid_choice]
+        valid_mask = flat_mask[valid_choice]
+
+        log_probs = F.log_softmax(valid_logits, dim=-1)
+        row_idx = torch.arange(valid_targets.shape[0], device=log_probs.device)
+        nll = -log_probs[row_idx, valid_targets]
+
+        if eps > 0.0:
+            safe_log_probs = torch.where(
+                valid_mask, log_probs, torch.zeros_like(log_probs)
+            )
+            smooth_loss = -safe_log_probs.sum(dim=-1) / valid_mask.sum(dim=-1).clamp(
+                min=1
+            )
+            per_sample_loss = (1.0 - eps) * nll + eps * smooth_loss
+        else:
+            per_sample_loss = nll
+
+        choice_loss = per_sample_loss.mean()
         with torch.no_grad():
-            preds = masked_logits[valid_choice].argmax(dim=-1)
-            top1_acc = (preds == target_action_idx[valid_choice]).float().mean()
+            preds = valid_logits.argmax(dim=-1)
+            top1_acc = (preds == valid_targets).float().mean()
     else:
-        choice_loss = masked_logits.sum() * 0.0
-        top1_acc = torch.tensor(0.0, device=masked_logits.device)
+        choice_loss = flat_logits.sum() * 0.0
+        top1_acc = torch.tensor(0.0, device=flat_logits.device)
 
     score_loss = F.mse_loss(
         output.score.float(),

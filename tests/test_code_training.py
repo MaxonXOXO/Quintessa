@@ -15,7 +15,7 @@ from env.state import IntegralState
 from env_code.rules import CodeRuleID
 from env_code.state import CodeSynthesisState
 from env_code.tokenizer import CODE_VOCAB
-from model.heads import QuintessaSystemOne
+from model.heads import QuintessaSystemOne, SystemOneOutput
 from model.transformer import ModelConfig
 from scripts.eval_code_bench import main as eval_code_main
 from scripts.generate_code_data import main as generate_code_main
@@ -403,3 +403,75 @@ def test_generate_supervised_selfplay_and_eval_smoke(
     assert "by_task" in report_data["quintessa"]
     assert "max_element" in report_data["quintessa"]["by_task"]
     assert report_data["quintessa"]["by_task"]["max_element"]["is_ood"] is True
+
+
+def test_compute_code_loss_masked_label_smoothing_no_explosion() -> None:
+    # Batch size 3, seq_len 4, num_rules 6 -> 24 total action slots with mixed legal counts
+    # and padded/illegal slots.
+    choice_logits = torch.tensor(
+        [
+            [
+                [1.5, -0.5, 0.2, 2.0, -1.0, 0.0],
+                [0.8, 0.3, -0.2, 0.1, 0.0, 0.0],
+                [5.0, 5.0, 5.0, 5.0, 5.0, 5.0],  # padded/illegal positions
+                [5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
+            ],
+            [
+                [0.4, -0.3, 1.1, 0.0, 0.0, 0.0],
+                [3.0, 3.0, 3.0, 3.0, 3.0, 3.0],
+                [3.0, 3.0, 3.0, 3.0, 3.0, 3.0],
+                [3.0, 3.0, 3.0, 3.0, 3.0, 3.0],
+            ],
+            [
+                [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+        ],
+        dtype=torch.float32,
+        requires_grad=True,
+    )
+    score = torch.tensor([0.7, 0.4, 0.2], dtype=torch.float32, requires_grad=True)
+    output = SystemOneOutput(
+        choice_logits=choice_logits,
+        choice_probs=torch.zeros((3, 24), dtype=torch.float32),
+        score=score,
+    )
+
+    legal_mask = torch.zeros((3, 4, 6), dtype=torch.bool)
+    # Row 0: 3 legal slots across nodes 0 and 1
+    legal_mask[0, 0, 0] = True
+    legal_mask[0, 0, 3] = True
+    legal_mask[0, 1, 1] = True
+    # Row 1: 1 legal slot
+    legal_mask[1, 0, 2] = True
+    # Row 2: negative sample (target_action_idx == -1) with 2 legal slots
+    legal_mask[2, 0, 0] = True
+    legal_mask[2, 0, 1] = True
+
+    target_action_idx = torch.tensor([0, 2, -1], dtype=torch.long)
+    target_score = torch.tensor([0.85, 0.5, 0.1], dtype=torch.float32)
+
+    total_loss, choice_loss, score_loss, top1_acc = compute_code_loss(
+        output=output,
+        target_action_idx=target_action_idx,
+        legal_mask=legal_mask,
+        target_score=target_score,
+        score_loss_weight=1.0,
+        label_smoothing=0.05,
+    )
+
+    assert torch.isfinite(total_loss)
+    assert torch.isfinite(choice_loss)
+    assert torch.isfinite(score_loss)
+    assert 0.0 <= float(choice_loss.item()) < 10.0
+    assert float(top1_acc.item()) == pytest.approx(0.5)
+
+    total_loss.backward()
+    assert choice_logits.grad is not None
+    assert score.grad is not None
+    assert torch.isfinite(choice_logits.grad).all()
+    assert torch.isfinite(score.grad).all()
+    # Illegal/padded slots must receive zero gradient
+    assert torch.all(choice_logits.grad[legal_mask == False] == 0.0)  # noqa: E712
