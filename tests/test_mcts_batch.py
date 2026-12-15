@@ -180,3 +180,56 @@ def test_mcts_min_prior_prob_floor_at_non_root_depth() -> None:
     assert floored[1] == pytest.approx(expected_min, abs=1e-6)
     assert floored[2] == pytest.approx(expected_min, abs=1e-6)
     assert floored[0] > floored[1]
+
+
+def test_mcts_rollout_depth_completes_multistep_code_synthesis_in_one_sim() -> None:
+    gen = CodeProblemGenerator(seed=21)
+    prob = gen.generate_problem(task_name="sum_list", num_examples=3)
+    # Start 5 steps before solved (len(reference_actions) == 6 -> start after step 1)
+    root_state = CodeSynthesisState.from_problem(prob, max_steps=16).apply_action(
+        prob.reference_actions[0]
+    )
+    assert len(prob.reference_actions) - 1 == 5
+
+    # Build a guided policy mapping each intermediate AST canonical_key -> target action
+    policy_by_key: dict[str, Action] = {}
+    cur = CodeSynthesisState.from_problem(prob, max_steps=16)
+    for act in prob.reference_actions:
+        policy_by_key[cur.canonical_key] = act
+        cur = cur.apply_action(act)
+
+    def guided_eval(state: Any, actions: list[Action]) -> tuple[dict[Action, float], float]:
+        target = policy_by_key.get(state.canonical_key)
+        priors = {act: (0.9 if act == target else 0.01) for act in actions}
+        return priors, 0.2
+
+    def guided_batch_eval(states: list[Any]) -> list[tuple[dict[Action, float], float]]:
+        return [guided_eval(st, MCTS._state_legal_actions(st)) for st in states]
+
+    cfg = SearchConfig(num_simulations=1, c_puct=1.5, max_steps=16, stop_on_first_solve=True)
+
+    # Without rollout completion, 1 simulation cannot reach 5 steps deep
+    m_no_rollout = MCTS(evaluator=guided_eval, config=cfg, seed=1, rollout_depth=0)
+    res_no_rollout = m_no_rollout.search(root_state)
+    assert res_no_rollout.solved is False
+
+    # With rollout_depth=6, both MCTS.search and MCTS.search_batch solve in 1 simulation
+    m_single = MCTS(evaluator=guided_eval, config=cfg, seed=1, rollout_depth=6)
+    res_single = m_single.search(root_state)
+    assert res_single.solved is True
+    assert res_single.final_state is not None
+    assert res_single.final_state.is_solved is True
+    assert res_single.simulations_run == 1
+
+    m_batch = MCTS(evaluator=guided_eval, config=cfg, seed=1, rollout_depth=6)
+    res_batch = m_batch.search_batch(
+        [root_state, root_state],
+        num_simulations=1,
+        batch_predict_fn=guided_batch_eval,
+    )
+    assert len(res_batch) == 2
+    for res in res_batch:
+        assert res.solved is True
+        assert res.final_state is not None
+        assert res.final_state.is_solved is True
+        assert res.simulations_run == 1

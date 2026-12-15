@@ -323,6 +323,8 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "0.25",
             "--min-prior-prob",
             "0.03",
+            "--rollout-depth",
+            "4",
             "--max-unsolved-per-iter",
             "2",
             "--novel-task-weight",
@@ -363,6 +365,8 @@ def test_generate_supervised_selfplay_and_eval_smoke(
             "2.5",
             "--min-prior-prob",
             "0.05",
+            "--rollout-depth",
+            "4",
             "--ood-tasks",
             "max_element",
             "--out-json",
@@ -379,6 +383,7 @@ def test_generate_supervised_selfplay_and_eval_smoke(
     assert report_data["prior_temp"] == pytest.approx(2.0)
     assert report_data["c_puct"] == pytest.approx(2.5)
     assert report_data["min_prior_prob"] == pytest.approx(0.05)
+    assert report_data["rollout_depth"] == 4
     assert "ood_unseen" in report_data["quintessa"]
     assert "by_task" in report_data["uniform"]
     assert "by_task" in report_data["quintessa"]

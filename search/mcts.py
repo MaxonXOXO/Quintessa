@@ -129,6 +129,7 @@ class MCTS:
         dirichlet_alpha: float = 0.0,
         dirichlet_eps: float = 0.0,
         min_prior_prob: float = 0.0,
+        rollout_depth: int = 0,
     ) -> None:
         if prior_temp <= 0.0:
             raise ValueError(f"prior_temp must be > 0, got {prior_temp}")
@@ -138,6 +139,8 @@ class MCTS:
             raise ValueError(f"dirichlet_eps must be in [0, 1], got {dirichlet_eps}")
         if not (0.0 <= min_prior_prob <= 1.0):
             raise ValueError(f"min_prior_prob must be in [0, 1], got {min_prior_prob}")
+        if rollout_depth < 0:
+            raise ValueError(f"rollout_depth must be >= 0, got {rollout_depth}")
 
         self.evaluator = evaluator
         self.config = config
@@ -145,6 +148,7 @@ class MCTS:
         self.dirichlet_alpha = float(dirichlet_alpha)
         self.dirichlet_eps = float(dirichlet_eps)
         self.min_prior_prob = float(min_prior_prob)
+        self.rollout_depth = int(rollout_depth)
         self._rng = np.random.default_rng(seed)
         self.rng = random.Random(seed)
 
@@ -335,6 +339,42 @@ class MCTS:
             for idx, act in enumerate(actions)
         }
 
+    def _rollout_from_node(
+        self,
+        node: MCTSNode,
+        leaf_value: float,
+    ) -> tuple[float, Any | None]:
+        """Run up to self.rollout_depth greedy policy steps from a newly expanded node."""
+        if self.rollout_depth <= 0 or not node.children:
+            return leaf_value, None
+
+        best_child = max(node.children.values(), key=lambda ch: ch.prior)
+        rollout_state = best_child.state
+        if rollout_state.is_solved:
+            return 1.0, rollout_state
+        if rollout_state.is_terminal:
+            credit = float(getattr(rollout_state, "pass_ratio", 0.0)) * 0.5
+            return max(leaf_value, credit), None
+
+        for _ in range(1, self.rollout_depth):
+            acts = self._state_legal_actions(rollout_state)
+            if not acts:
+                break
+            raw_priors, _ = self.evaluator(rollout_state, acts)
+            norm = self._normalize_priors(raw_priors, acts)
+            best_act = max(acts, key=lambda a: norm[a])
+            nxt = self._state_apply_action(rollout_state, best_act)
+            if nxt is None:
+                break
+            rollout_state = nxt
+            if rollout_state.is_solved:
+                return 1.0, rollout_state
+            if rollout_state.is_terminal:
+                credit = float(getattr(rollout_state, "pass_ratio", 0.0)) * 0.5
+                return max(leaf_value, credit), None
+
+        return leaf_value, None
+
     def _expand_node(
         self,
         node: MCTSNode,
@@ -350,7 +390,7 @@ class MCTS:
 
         filtered_actions = [act for act, _ in candidates]
         raw_priors, raw_value = self.evaluator(node.state, filtered_actions)
-        return self._apply_expansion(
+        val, backprop_node, solved_state = self._apply_expansion(
             node=node,
             candidates=candidates,
             raw_priors=raw_priors,
@@ -358,6 +398,11 @@ class MCTS:
             is_root=is_root,
             add_dirichlet_noise=add_dirichlet_noise,
         )
+        if solved_state is None and self.rollout_depth > 0:
+            val, rollout_solved = self._rollout_from_node(node, val)
+            if rollout_solved is not None:
+                solved_state = rollout_solved
+        return val, backprop_node, solved_state
 
     def search(
         self,
@@ -504,6 +549,7 @@ class MCTS:
                         for _, node, candidates, _ in pending
                     ]
 
+                rollout_entries: list[dict[str, Any]] = []
                 for (tree_idx, node, candidates, is_root), (raw_priors, raw_value) in zip(
                     pending, eval_outputs
                 ):
@@ -515,9 +561,94 @@ class MCTS:
                         is_root=is_root,
                         add_dirichlet_noise=add_dirichlet_noise,
                     )
-                    if immediate_solved is not None and solved_states[tree_idx] is None:
-                        solved_states[tree_idx] = immediate_solved
-                    ready_backups.append((tree_idx, backprop_node, value))
+                    if immediate_solved is not None:
+                        if solved_states[tree_idx] is None:
+                            solved_states[tree_idx] = immediate_solved
+                        ready_backups.append((tree_idx, backprop_node, value))
+                    elif self.rollout_depth > 0 and node.children:
+                        best_child = max(
+                            node.children.values(), key=lambda ch: ch.prior
+                        )
+                        r_state = best_child.state
+                        r_done = False
+                        if r_state.is_solved:
+                            if solved_states[tree_idx] is None:
+                                solved_states[tree_idx] = r_state
+                            value = 1.0
+                            r_done = True
+                        elif r_state.is_terminal:
+                            credit = float(getattr(r_state, "pass_ratio", 0.0)) * 0.5
+                            value = max(value, credit)
+                            r_done = True
+                        rollout_entries.append(
+                            {
+                                "tree_idx": tree_idx,
+                                "backprop_node": backprop_node,
+                                "value": value,
+                                "state": r_state,
+                                "done": r_done,
+                            }
+                        )
+                    else:
+                        ready_backups.append((tree_idx, backprop_node, value))
+
+                # 2b. Batched policy-guided rollout completion
+                for _ in range(1, self.rollout_depth):
+                    active_rollouts = [
+                        entry for entry in rollout_entries if not entry["done"]
+                    ]
+                    if not active_rollouts:
+                        break
+
+                    step_items: list[tuple[dict[str, Any], list[Action]]] = []
+                    for entry in active_rollouts:
+                        acts = self._state_legal_actions(entry["state"])
+                        if not acts:
+                            entry["done"] = True
+                        else:
+                            step_items.append((entry, acts))
+
+                    if not step_items:
+                        break
+
+                    if batch_predict_fn is not None:
+                        r_outputs = batch_predict_fn(
+                            [entry["state"] for entry, _ in step_items]
+                        )
+                        if len(r_outputs) != len(step_items):
+                            raise ValueError(
+                                f"batch_predict_fn returned {len(r_outputs)} items for "
+                                f"{len(step_items)} rollout states"
+                            )
+                    else:
+                        r_outputs = [
+                            self.evaluator(entry["state"], acts)
+                            for entry, acts in step_items
+                        ]
+
+                    for (entry, acts), (r_priors, _) in zip(step_items, r_outputs):
+                        norm = self._normalize_priors(r_priors, acts)
+                        best_act = max(acts, key=lambda a: norm[a])
+                        nxt = self._state_apply_action(entry["state"], best_act)
+                        if nxt is None:
+                            entry["done"] = True
+                            continue
+                        entry["state"] = nxt
+                        if nxt.is_solved:
+                            t_idx = entry["tree_idx"]
+                            if solved_states[t_idx] is None:
+                                solved_states[t_idx] = nxt
+                            entry["value"] = 1.0
+                            entry["done"] = True
+                        elif nxt.is_terminal:
+                            credit = float(getattr(nxt, "pass_ratio", 0.0)) * 0.5
+                            entry["value"] = max(entry["value"], credit)
+                            entry["done"] = True
+
+                for entry in rollout_entries:
+                    ready_backups.append(
+                        (entry["tree_idx"], entry["backprop_node"], entry["value"])
+                    )
 
             # 3. Backpropagate across all stepped trees
             for tree_idx, backprop_node, value in ready_backups:
