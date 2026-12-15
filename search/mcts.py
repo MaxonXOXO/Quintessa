@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 import sympy as sp
@@ -14,10 +14,14 @@ import yaml
 from env.rules import RuleID, apply_rule, get_legal_actions
 from env.state import IntegralState
 
-Action = tuple[tuple[int, ...], RuleID]
+Action = tuple[tuple[int, ...], Any]
 EvaluatorFn = Callable[
-    [IntegralState, list[Action]],
+    [Any, list[Action]],
     tuple[dict[Action, float], float],
+]
+BatchEvaluatorFn = Callable[
+    [list[Any]],
+    list[tuple[dict[Action, float], float]],
 ]
 
 
@@ -74,18 +78,21 @@ class SearchResult:
     """Result summary and improved root policy targets from an MCTS search."""
 
     solved: bool
-    final_state: IntegralState | None
+    final_state: Any | None
     root_action_visits: dict[Action, int]
     root_action_probs: dict[Action, float]
     simulations_run: int
     nodes_expanded: int
 
 
+MCTSSearchResult = SearchResult
+
+
 @dataclass
 class MCTSNode:
     """Tree node inside the System 2 MCTS search tree."""
 
-    state: IntegralState
+    state: Any
     parent: MCTSNode | None = None
     action_from_parent: Action | None = None
     prior: float = 0.0
@@ -122,6 +129,116 @@ class MCTS:
         self.config = config
         self._rng = np.random.default_rng(seed)
 
+    @property
+    def predict_fn(self) -> EvaluatorFn:
+        """Alias for the single-state evaluator function."""
+        return self.evaluator
+
+    @staticmethod
+    def _state_legal_actions(state: Any) -> list[Action]:
+        if isinstance(state, IntegralState):
+            return list(get_legal_actions(state))
+        if hasattr(state, "get_legal_actions"):
+            return list(state.get_legal_actions())
+        return list(get_legal_actions(state))
+
+    @staticmethod
+    def _state_apply_action(state: Any, action: Action) -> Any | None:
+        if isinstance(state, IntegralState):
+            return apply_rule(state, action[0], action[1])
+        if hasattr(state, "apply_action"):
+            return state.apply_action(action)
+        return apply_rule(state, action[0], action[1])
+
+    def _collect_candidates(
+        self, state: Any, path_keys: set[str]
+    ) -> list[tuple[Action, Any]]:
+        legal_actions = self._state_legal_actions(state)
+        candidates: list[tuple[Action, Any]] = []
+        for action in legal_actions:
+            nxt = self._state_apply_action(state, action)
+            if nxt is None or nxt.canonical_key in path_keys:
+                continue
+            candidates.append((action, nxt))
+        return candidates
+
+    def _apply_expansion(
+        self,
+        node: MCTSNode,
+        candidates: list[tuple[Action, Any]],
+        raw_priors: dict[Action, float],
+        raw_value: float,
+        is_root: bool,
+        add_dirichlet_noise: bool,
+    ) -> tuple[float, MCTSNode, Any | None]:
+        filtered_actions = [act for act, _ in candidates]
+        priors = self._normalize_priors(raw_priors, filtered_actions)
+        if is_root and add_dirichlet_noise:
+            priors = self._apply_dirichlet(priors, filtered_actions)
+
+        val = float(raw_value)
+        if not math.isfinite(val):
+            val = 0.0
+        val = max(0.0, min(1.0, val))
+
+        solved_child: MCTSNode | None = None
+        for action, nxt in candidates:
+            child = MCTSNode(
+                state=nxt,
+                parent=node,
+                action_from_parent=action,
+                prior=priors[action],
+            )
+            node.children[action] = child
+            if nxt.is_solved and solved_child is None:
+                solved_child = child
+
+        if solved_child is not None:
+            return 1.0, solved_child, solved_child.state
+
+        return val, node, None
+
+    def _backpropagate(self, start_node: MCTSNode, value: float) -> None:
+        cur: MCTSNode | None = start_node
+        cur_val = value
+        while cur is not None:
+            cur.visit_count += 1
+            cur.value_sum += cur_val
+            if cur_val > cur.max_value:
+                cur.max_value = cur_val
+            cur = cur.parent
+            cur_val *= self.config.value_discount
+
+    @staticmethod
+    def _build_search_result(
+        root: MCTSNode,
+        solved_state: Any | None,
+        simulations_run: int,
+        nodes_expanded: int,
+    ) -> SearchResult:
+        root_action_visits = {
+            act: child.visit_count for act, child in root.children.items()
+        }
+        total_visits = sum(root_action_visits.values())
+        if total_visits > 0:
+            root_action_probs = {
+                act: visits / total_visits for act, visits in root_action_visits.items()
+            }
+        elif root.children:
+            uniform = 1.0 / len(root.children)
+            root_action_probs = {act: uniform for act in root.children}
+        else:
+            root_action_probs = {}
+
+        return SearchResult(
+            solved=solved_state is not None,
+            final_state=solved_state,
+            root_action_visits=root_action_visits,
+            root_action_probs=root_action_probs,
+            simulations_run=simulations_run,
+            nodes_expanded=nodes_expanded,
+        )
+
     @staticmethod
     def _normalize_priors(
         raw_priors: dict[Action, float],
@@ -157,51 +274,27 @@ class MCTS:
         path_keys: set[str],
         is_root: bool,
         add_dirichlet_noise: bool,
-    ) -> tuple[float, MCTSNode, IntegralState | None]:
+    ) -> tuple[float, MCTSNode, Any | None]:
         """Expand node lazily; return (value, backprop_start_node, immediate_solved_state)."""
-        legal_actions = get_legal_actions(node.state)
-        candidates: list[tuple[Action, IntegralState]] = []
-        for action in legal_actions:
-            nxt = apply_rule(node.state, action[0], action[1])
-            if nxt is None or nxt.canonical_key in path_keys:
-                continue
-            candidates.append((action, nxt))
-
+        candidates = self._collect_candidates(node.state, path_keys)
         node.is_expanded = True
         if not candidates:
             return 0.0, node, None
 
         filtered_actions = [act for act, _ in candidates]
         raw_priors, raw_value = self.evaluator(node.state, filtered_actions)
-        priors = self._normalize_priors(raw_priors, filtered_actions)
-        if is_root and add_dirichlet_noise:
-            priors = self._apply_dirichlet(priors, filtered_actions)
-
-        val = float(raw_value)
-        if not math.isfinite(val):
-            val = 0.0
-        val = max(0.0, min(1.0, val))
-
-        solved_child: MCTSNode | None = None
-        for action, nxt in candidates:
-            child = MCTSNode(
-                state=nxt,
-                parent=node,
-                action_from_parent=action,
-                prior=priors[action],
-            )
-            node.children[action] = child
-            if nxt.is_solved and solved_child is None:
-                solved_child = child
-
-        if solved_child is not None:
-            return 1.0, solved_child, solved_child.state
-
-        return val, node, None
+        return self._apply_expansion(
+            node=node,
+            candidates=candidates,
+            raw_priors=raw_priors,
+            raw_value=raw_value,
+            is_root=is_root,
+            add_dirichlet_noise=add_dirichlet_noise,
+        )
 
     def search(
         self,
-        root_state: IntegralState,
+        root_state: Any,
         add_dirichlet_noise: bool = False,
     ) -> SearchResult:
         """Run up to config.num_simulations P-UCB rollouts from root_state."""
@@ -216,7 +309,7 @@ class MCTS:
             )
 
         root = MCTSNode(state=root_state)
-        solved_state: IntegralState | None = None
+        solved_state: Any | None = None
         simulations_run = 0
         nodes_expanded = 0
 
@@ -253,41 +346,127 @@ class MCTS:
                     solved_state = immediate_solved
 
             # 3. Backpropagate
-            cur: MCTSNode | None = backprop_node
-            cur_val = value
-            while cur is not None:
-                cur.visit_count += 1
-                cur.value_sum += cur_val
-                if cur_val > cur.max_value:
-                    cur.max_value = cur_val
-                cur = cur.parent
-                cur_val *= self.config.value_discount
+            self._backpropagate(backprop_node, value)
 
             if solved_state is not None and self.config.stop_on_first_solve:
                 break
 
-        root_action_visits = {
-            act: child.visit_count for act, child in root.children.items()
-        }
-        total_visits = sum(root_action_visits.values())
-        if total_visits > 0:
-            root_action_probs = {
-                act: visits / total_visits for act, visits in root_action_visits.items()
-            }
-        elif root.children:
-            uniform = 1.0 / len(root.children)
-            root_action_probs = {act: uniform for act in root.children}
-        else:
-            root_action_probs = {}
-
-        return SearchResult(
-            solved=solved_state is not None,
-            final_state=solved_state,
-            root_action_visits=root_action_visits,
-            root_action_probs=root_action_probs,
+        return self._build_search_result(
+            root=root,
+            solved_state=solved_state,
             simulations_run=simulations_run,
             nodes_expanded=nodes_expanded,
         )
+
+    def search_batch(
+        self,
+        root_states: list[Any],
+        num_simulations: int | None = None,
+        batch_predict_fn: BatchEvaluatorFn | None = None,
+        add_dirichlet_noise: bool = False,
+    ) -> list[SearchResult]:
+        """Run lockstep P-UCB MCTS across a batch of root states with batched leaf inference."""
+        if not root_states:
+            return []
+
+        sims = (
+            self.config.num_simulations
+            if num_simulations is None
+            else int(num_simulations)
+        )
+        if sims < 1:
+            raise ValueError(f"num_simulations must be >= 1, got {sims}")
+
+        roots: list[MCTSNode] = [MCTSNode(state=st) for st in root_states]
+        solved_states: list[Any | None] = [
+            st if st.is_solved else None for st in root_states
+        ]
+        done_flags: list[bool] = [bool(st.is_solved) for st in root_states]
+        sims_run: list[int] = [0 for _ in root_states]
+        nodes_exp: list[int] = [0 for _ in root_states]
+
+        for _ in range(sims):
+            active_indices = [idx for idx, done in enumerate(done_flags) if not done]
+            if not active_indices:
+                break
+
+            pending: list[tuple[int, MCTSNode, list[tuple[Action, Any]], bool]] = []
+            ready_backups: list[tuple[int, MCTSNode, float]] = []
+
+            # 1. Select across active trees in lockstep
+            for tree_idx in active_indices:
+                sims_run[tree_idx] += 1
+                root = roots[tree_idx]
+                node = root
+                path_keys: set[str] = {node.state.canonical_key}
+                while node.is_expanded and node.children and not node.state.is_terminal:
+                    node = max(
+                        node.children.values(),
+                        key=lambda ch: ch.puct_score(self.config.c_puct),
+                    )
+                    path_keys.add(node.state.canonical_key)
+
+                if node.state.is_solved:
+                    if solved_states[tree_idx] is None:
+                        solved_states[tree_idx] = node.state
+                    ready_backups.append((tree_idx, node, 1.0))
+                elif node.state.is_terminal or node.is_expanded:
+                    ready_backups.append((tree_idx, node, 0.0))
+                else:
+                    nodes_exp[tree_idx] += 1
+                    candidates = self._collect_candidates(node.state, path_keys)
+                    node.is_expanded = True
+                    if not candidates:
+                        ready_backups.append((tree_idx, node, 0.0))
+                    else:
+                        pending.append((tree_idx, node, candidates, node is root))
+
+            # 2. Batched neural leaf evaluation
+            if pending:
+                if batch_predict_fn is not None:
+                    leaf_states = [node.state for _, node, _, _ in pending]
+                    eval_outputs = batch_predict_fn(leaf_states)
+                    if len(eval_outputs) != len(pending):
+                        raise ValueError(
+                            f"batch_predict_fn returned {len(eval_outputs)} items for "
+                            f"{len(pending)} leaf states"
+                        )
+                else:
+                    eval_outputs = [
+                        self.evaluator(node.state, [act for act, _ in candidates])
+                        for _, node, candidates, _ in pending
+                    ]
+
+                for (tree_idx, node, candidates, is_root), (raw_priors, raw_value) in zip(
+                    pending, eval_outputs
+                ):
+                    value, backprop_node, immediate_solved = self._apply_expansion(
+                        node=node,
+                        candidates=candidates,
+                        raw_priors=raw_priors,
+                        raw_value=raw_value,
+                        is_root=is_root,
+                        add_dirichlet_noise=add_dirichlet_noise,
+                    )
+                    if immediate_solved is not None and solved_states[tree_idx] is None:
+                        solved_states[tree_idx] = immediate_solved
+                    ready_backups.append((tree_idx, backprop_node, value))
+
+            # 3. Backpropagate across all stepped trees
+            for tree_idx, backprop_node, value in ready_backups:
+                self._backpropagate(backprop_node, value)
+                if solved_states[tree_idx] is not None and self.config.stop_on_first_solve:
+                    done_flags[tree_idx] = True
+
+        return [
+            self._build_search_result(
+                root=roots[i],
+                solved_state=solved_states[i],
+                simulations_run=sims_run[i],
+                nodes_expanded=nodes_exp[i],
+            )
+            for i in range(len(root_states))
+        ]
 
     def solve(
         self,

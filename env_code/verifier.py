@@ -1,0 +1,215 @@
+"""In-process safe AST execution and I/O verification for Quintessa v3.
+
+Zero PyTorch imports allowed in env_code/.
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+from dataclasses import dataclass
+import sys
+from typing import Any, Sequence
+
+from env_code.tokenizer import has_holes
+
+_BANNED_NAMES: frozenset[str] = frozenset(
+    {
+        "eval",
+        "exec",
+        "open",
+        "compile",
+        "__import__",
+        "getattr",
+        "setattr",
+        "delattr",
+        "globals",
+        "locals",
+        "vars",
+        "breakpoint",
+        "input",
+        "exit",
+        "quit",
+    }
+)
+
+_SAFE_BUILTINS: dict[str, Any] = {
+    "len": len,
+    "range": range,
+    "min": min,
+    "max": max,
+    "abs": abs,
+    "sum": sum,
+    "int": int,
+    "list": list,
+    "bool": bool,
+}
+
+
+class _StepLimitExceeded(Exception):
+    """Internal exception raised when trace step budget is exceeded."""
+
+
+@dataclass(frozen=True)
+class CodeVerifyResult:
+    """Result of compiling and evaluating a candidate Python AST against I/O examples."""
+
+    is_solved: bool
+    pass_ratio: float
+    passed: int
+    total: int
+    code: str
+    error: str | None = None
+
+
+def _validate_ast_safety(tree: ast.AST) -> str | None:
+    """Reject unsafe AST constructs (imports, dunders, eval/exec/open, non-append attrs)."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return f"Disallowed import statement: {type(node).__name__}"
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("__") or node.attr.endswith("__"):
+                return f"Disallowed dunder attribute: {node.attr!r}"
+            if node.attr != "append":
+                return f"Disallowed attribute access: {node.attr!r}"
+        if isinstance(node, ast.Name):
+            if node.id.startswith("__") or node.id.endswith("__"):
+                return f"Disallowed dunder name: {node.id!r}"
+            if node.id in _BANNED_NAMES:
+                return f"Disallowed builtin/name: {node.id!r}"
+        if isinstance(node, ast.FunctionDef):
+            if node.name.startswith("__") or node.name.endswith("__"):
+                return f"Disallowed dunder function name: {node.name!r}"
+    return None
+
+
+def _results_equal(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return type(actual) is type(expected) and actual == expected
+    if isinstance(actual, (list, tuple)) and isinstance(expected, (list, tuple)):
+        return (
+            type(actual) is type(expected)
+            and len(actual) == len(expected)
+            and all(_results_equal(a, b) for a, b in zip(actual, expected))
+        )
+    return actual == expected
+
+
+def verify_program(
+    tree: ast.AST,
+    io_examples: Sequence[tuple[Sequence[Any], Any]],
+    max_exec_steps: int = 5000,
+) -> CodeVerifyResult:
+    """Safely compile and verify an AST program against I/O examples in-process."""
+    total = len(io_examples)
+    try:
+        code_str = ast.unparse(tree)
+    except Exception as exc:
+        return CodeVerifyResult(
+            is_solved=False,
+            pass_ratio=0.0,
+            passed=0,
+            total=total,
+            code="",
+            error=f"Failed to unparse AST: {exc}",
+        )
+
+    if has_holes(tree):
+        return CodeVerifyResult(
+            is_solved=False,
+            pass_ratio=0.0,
+            passed=0,
+            total=total,
+            code=code_str,
+            error="Program contains unfilled AST holes",
+        )
+
+    safety_err = _validate_ast_safety(tree)
+    if safety_err is not None:
+        return CodeVerifyResult(
+            is_solved=False,
+            pass_ratio=0.0,
+            passed=0,
+            total=total,
+            code=code_str,
+            error=safety_err,
+        )
+
+    try:
+        repaired = ast.fix_missing_locations(copy.deepcopy(tree))
+        compiled = compile(repaired, "<quintessa_synth>", "exec")
+        namespace: dict[str, Any] = {"__builtins__": dict(_SAFE_BUILTINS)}
+        exec(compiled, namespace, namespace)
+    except Exception as exc:
+        return CodeVerifyResult(
+            is_solved=False,
+            pass_ratio=0.0,
+            passed=0,
+            total=total,
+            code=code_str,
+            error=f"Compilation/exec failed: {exc}",
+        )
+
+    solve_fn = namespace.get("solve")
+    if not callable(solve_fn):
+        return CodeVerifyResult(
+            is_solved=False,
+            pass_ratio=0.0,
+            passed=0,
+            total=total,
+            code=code_str,
+            error="Compiled module does not define callable solve()",
+        )
+
+    if total == 0:
+        return CodeVerifyResult(
+            is_solved=False,
+            pass_ratio=0.0,
+            passed=0,
+            total=0,
+            code=code_str,
+            error="No I/O examples provided",
+        )
+
+    passed = 0
+    first_error: str | None = None
+
+    for raw_inputs, expected in io_examples:
+        args = tuple(copy.deepcopy(x) for x in raw_inputs)
+        steps = 0
+
+        def _tracer(_frame: Any, event: str, _arg: Any) -> Any:
+            nonlocal steps
+            if event in ("line", "call"):
+                steps += 1
+                if steps > max_exec_steps:
+                    raise _StepLimitExceeded(
+                        f"Execution exceeded max_exec_steps={max_exec_steps}"
+                    )
+            return _tracer
+
+        old_trace = sys.gettrace()
+        try:
+            sys.settrace(_tracer)
+            actual = solve_fn(*args)
+            if _results_equal(actual, expected):
+                passed += 1
+        except _StepLimitExceeded as exc:
+            if first_error is None:
+                first_error = str(exc)
+        except Exception as exc:
+            if first_error is None:
+                first_error = f"{type(exc).__name__}: {exc}"
+        finally:
+            sys.settrace(old_trace)
+
+    pass_ratio = passed / total
+    is_solved = passed == total
+    return CodeVerifyResult(
+        is_solved=is_solved,
+        pass_ratio=pass_ratio,
+        passed=passed,
+        total=total,
+        code=code_str,
+        error=first_error if not is_solved else None,
+    )
