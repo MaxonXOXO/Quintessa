@@ -202,3 +202,63 @@ def test_backward_pass_gradients_flow_to_all_parameters() -> None:
         assert param.grad is not None, f"Missing gradient for {name}"
         assert torch.isfinite(param.grad).all(), f"Non-finite gradient for {name}"
         assert param.grad.abs().sum().item() > 0.0, f"Zero gradient for {name}"
+
+
+def test_float16_masked_choice_probs_and_forward_autocast() -> None:
+    logits_fp16 = torch.tensor(
+        [
+            [[12.0, 1.0, 2.0], [5.0, 3.0, 1.0]],
+            [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+        ],
+        dtype=torch.float16,
+    )
+    legal_mask = torch.tensor(
+        [
+            [[False, True, True], [False, True, False]],
+            [[False, False, False], [False, False, False]],
+        ]
+    )
+
+    probs = masked_choice_probs(logits_fp16, legal_mask)
+    assert probs.dtype == torch.float32
+    assert torch.isfinite(probs).all()
+    assert torch.all(probs[0, ~legal_mask[0].reshape(-1)] == 0.0)
+    assert probs[0].sum().item() == pytest.approx(1.0, abs=1e-5)
+    assert torch.all(probs[1] == 0.0)
+
+    cfg = ModelConfig(
+        vocab_size=39,
+        num_rules=18,
+        d_model=32,
+        n_heads=2,
+        n_layers=1,
+        d_ff=64,
+        max_seq_len=64,
+        max_depth=16,
+        dropout=0.0,
+    )
+    model = QuintessaSystemOne(cfg)
+    model.eval()
+
+    exprs = [sp.Integral(X**2 + sp.sin(X), X)]
+    token_ids, depths, parent_indices, attention_mask = _encode_batch(exprs)
+    seq_len = token_ids.shape[1]
+    batch_legal_mask = torch.zeros((1, seq_len, cfg.num_rules), dtype=torch.bool)
+    batch_legal_mask[0, 1, 0] = True
+    batch_legal_mask[0, 1, 1] = True
+
+    with torch.no_grad(), torch.amp.autocast(device_type="cpu", dtype=torch.float16):
+        out = model(
+            token_ids,
+            depths,
+            parent_indices,
+            attention_mask,
+            legal_mask=batch_legal_mask,
+        )
+
+    assert out.choice_probs.dtype == torch.float32
+    assert torch.isfinite(out.choice_logits).all()
+    assert torch.isfinite(out.choice_probs).all()
+    assert torch.isfinite(out.score).all()
+    assert out.choice_probs.sum().item() == pytest.approx(1.0, abs=1e-5)
+    assert torch.all(out.choice_probs[0, ~batch_legal_mask[0].reshape(-1)] == 0.0)

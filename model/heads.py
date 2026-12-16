@@ -7,6 +7,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from env.rules import RuleID, get_legal_actions
 from env.state import IntegralState
@@ -35,18 +36,18 @@ def masked_choice_probs(
     logits: torch.Tensor,
     legal_mask: torch.Tensor,
 ) -> torch.Tensor:
-    """Mask illegal (node, rule) entries with -1e9 and return flattened probs (B, L * R)."""
+    """Mask illegal (node, rule) entries in float32 and return flattened probs (B, L * R)."""
     if logits.ndim != 3:
         raise ValueError(f"Expected 3D logits (B, L, R), got shape {tuple(logits.shape)}")
 
     batch_size, seq_len, num_rules = logits.shape
-    flat_logits = logits.reshape(batch_size, seq_len * num_rules)
+    flat_logits = logits.float().reshape(batch_size, seq_len * num_rules)
     flat_mask = legal_mask.to(dtype=torch.bool, device=logits.device).reshape(
         batch_size, seq_len * num_rules
     )
 
     masked_logits = flat_logits.masked_fill(~flat_mask, -1e9)
-    probs = torch.softmax(masked_logits, dim=-1)
+    probs = F.softmax(masked_logits, dim=-1)
     probs = probs * flat_mask.to(dtype=probs.dtype)
 
     has_legal = flat_mask.any(dim=-1, keepdim=True)
