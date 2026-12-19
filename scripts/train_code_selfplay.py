@@ -13,7 +13,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 import yaml
 
 from data_code.generator import CodeProblemGenerator, CodeSynthesisProblem
@@ -46,6 +46,30 @@ def _record_key(rec: CodeTrajectoryRecord) -> tuple[Any, ...]:
     return (rec.task_name, io_key, act_key, rec.solved)
 
 
+def build_prioritized_sample_weights(
+    sample_is_novel: Sequence[bool],
+    novel_batch_ratio: float,
+) -> tuple[list[float], float]:
+    """Compute per-sample weights so novel samples receive ~novel_batch_ratio mass."""
+    total = len(sample_is_novel)
+    if total == 0:
+        return [], 0.0
+    n_novel = sum(1 for flag in sample_is_novel if flag)
+    n_base = total - n_novel
+    if n_novel == 0:
+        return [1.0] * total, 0.0
+    if n_base == 0:
+        return [1.0] * total, 1.0
+    if novel_batch_ratio <= 0.0:
+        return [1.0] * total, n_novel / total
+
+    ratio = min(max(float(novel_batch_ratio), 0.0), 0.99)
+    w_novel = ratio / n_novel
+    w_base = (1.0 - ratio) / n_base
+    weights = [w_novel if flag else w_base for flag in sample_is_novel]
+    return weights, ratio
+
+
 def _train_code_on_buffer(
     model: QuintessaSystemOne,
     optimizer: torch.optim.Optimizer,
@@ -59,27 +83,64 @@ def _train_code_on_buffer(
     resolved_amp: torch.dtype | None,
     scaler: torch.amp.GradScaler,
     global_step: int,
-) -> tuple[float, float, int]:
-    """Train System 1 over the current code replay buffer for `epochs` epochs."""
+    novel_keys: set[tuple[Any, ...]] | None = None,
+    novel_batch_ratio: float = 0.25,
+) -> tuple[float, float, int, float]:
+    """Train System 1 over the replay buffer with optional prioritized novel sampling."""
     if not records or epochs <= 0:
-        return 0.0, 0.0, global_step
+        return 0.0, 0.0, global_step, 0.0
 
+    # Build dataset once while tracking which step samples belong to the novel pool
+    novel_set = novel_keys or set()
     dataset = CodeStepDataset(
-        records=records,
+        records=[],
         max_seq_len=model_cfg.max_seq_len,
         num_rules=model_cfg.num_rules,
         value_discount=train_cfg.value_discount,
         max_steps=search_cfg.max_steps,
     )
-    if len(dataset) == 0:
-        return 0.0, 0.0, global_step
+    sample_is_novel: list[bool] = []
+    for rec in records:
+        before = len(dataset.samples)
+        sub_ds = CodeStepDataset(
+            records=[rec],
+            max_seq_len=model_cfg.max_seq_len,
+            num_rules=model_cfg.num_rules,
+            value_discount=train_cfg.value_discount,
+            max_steps=search_cfg.max_steps,
+        )
+        dataset.samples.extend(sub_ds.samples)
+        added = len(dataset.samples) - before
+        if added > 0:
+            is_nov = rec.solved and (_record_key(rec) in novel_set)
+            sample_is_novel.extend([is_nov] * added)
 
-    loader = DataLoader(
-        dataset,
-        batch_size=batch_size,
-        shuffle=True,
-        collate_fn=make_code_collate_fn(model_cfg.max_seq_len, model_cfg.num_rules),
+    if len(dataset) == 0:
+        return 0.0, 0.0, global_step, 0.0
+
+    weights, effective_novel_share = build_prioritized_sample_weights(
+        sample_is_novel, novel_batch_ratio
     )
+    has_mix = any(sample_is_novel) and not all(sample_is_novel)
+    if has_mix and novel_batch_ratio > 0.0:
+        sampler = WeightedRandomSampler(
+            weights=weights,
+            num_samples=len(dataset),
+            replacement=True,
+        )
+        loader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            sampler=sampler,
+            collate_fn=make_code_collate_fn(model_cfg.max_seq_len, model_cfg.num_rules),
+        )
+    else:
+        loader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            collate_fn=make_code_collate_fn(model_cfg.max_seq_len, model_cfg.num_rules),
+        )
 
     use_autocast = resolved_amp is not None and torch_device.type == "cuda"
     use_scaler = use_autocast and resolved_amp == torch.float16
@@ -157,7 +218,7 @@ def _train_code_on_buffer(
         last_loss = loss_sum / max(1, total_items)
         last_acc = acc_sum / max(1, choice_items) if choice_items > 0 else 0.0
 
-    return last_loss, last_acc, global_step
+    return last_loss, last_acc, global_step, effective_novel_share
 
 
 def _sample_iteration_problems(
@@ -210,8 +271,11 @@ def run_code_selfplay(
     rollout_temp: float = 0.0,
     max_unsolved_per_iter: int = 15,
     novel_task_weight: int = 3,
+    novel_batch_ratio: float = 0.25,
 ) -> dict[str, Any]:
     """Run batched MCTS self-play and GPU/CPU training loop for Quintessa v3."""
+    if not (0.0 <= novel_batch_ratio < 1.0):
+        raise ValueError(f"novel_batch_ratio must be in [0, 1), got {novel_batch_ratio}")
     torch.manual_seed(seed)
     raw_cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     model_cfg = ModelConfig.from_yaml(config_path)
@@ -245,6 +309,9 @@ def run_code_selfplay(
     else:
         records = []
     seen_keys = {_record_key(r) for r in records}
+    novel_keys: set[tuple[Any, ...]] = {
+        _record_key(r) for r in records if r.solved and r.task_name not in warmup_tasks
+    }
 
     torch_device = resolve_device(device)
     resolved_amp = resolve_amp_dtype(amp_dtype, torch_device)
@@ -350,10 +417,13 @@ def run_code_selfplay(
                     ],
                     solved=True,
                     final_pass_ratio=float(res.final_state.pass_ratio),
+                    soft_score=float(getattr(res.final_state, "soft_score", 1.0)),
                 )
                 key = _record_key(rec)
                 if key not in seen_keys:
                     seen_keys.add(key)
+                    if rec.task_name not in warmup_tasks:
+                        novel_keys.add(key)
                     repeat_n = (
                         max(1, int(novel_task_weight))
                         if rec.task_name not in warmup_tasks
@@ -365,6 +435,7 @@ def run_code_selfplay(
             elif record_unsolved and max_unsolved_per_iter > 0:
                 best_actions: list[tuple[list[int], int]] = []
                 pass_ratio = 0.0
+                soft_score = 0.0
                 if res.root_action_visits:
                     top_act = max(
                         res.root_action_visits.items(), key=lambda kv: kv[1]
@@ -373,8 +444,10 @@ def run_code_selfplay(
                     try:
                         nxt = root_st.apply_action(top_act)
                         pass_ratio = float(nxt.pass_ratio)
+                        soft_score = float(getattr(nxt, "soft_score", pass_ratio))
                     except Exception:
                         pass_ratio = 0.0
+                        soft_score = 0.0
                 rec = CodeTrajectoryRecord(
                     problem_id=prob.problem_id,
                     tier=prob.tier,
@@ -383,13 +456,20 @@ def run_code_selfplay(
                     actions=best_actions,
                     solved=False,
                     final_pass_ratio=pass_ratio,
+                    soft_score=soft_score,
                 )
                 if _record_key(rec) not in seen_keys:
                     unsolved_candidates.append(rec)
 
         if unsolved_candidates and max_unsolved_per_iter > 0:
-            # Prefer near-miss (pass_ratio > 0) trajectories while keeping dead ends
-            unsolved_candidates.sort(key=lambda r: r.final_pass_ratio, reverse=True)
+            # Prefer near-miss (soft_score / pass_ratio > 0) trajectories while keeping dead ends
+            unsolved_candidates.sort(
+                key=lambda r: (
+                    float(r.soft_score) if r.soft_score is not None else r.final_pass_ratio,
+                    r.final_pass_ratio,
+                ),
+                reverse=True,
+            )
             for rec in unsolved_candidates[: int(max_unsolved_per_iter)]:
                 key = _record_key(rec)
                 if key not in seen_keys:
@@ -400,7 +480,7 @@ def run_code_selfplay(
         solve_rate = num_solved / len(problems) if problems else 0.0
         save_code_trajectories(buffer_path, records)
 
-        avg_loss, avg_acc, global_step = _train_code_on_buffer(
+        avg_loss, avg_acc, global_step, effective_novel_share = _train_code_on_buffer(
             model=model,
             optimizer=optimizer,
             records=records,
@@ -413,12 +493,16 @@ def run_code_selfplay(
             resolved_amp=resolved_amp,
             scaler=scaler,
             global_step=global_step,
+            novel_keys=novel_keys,
+            novel_batch_ratio=novel_batch_ratio,
         )
 
         metrics: dict[str, Any] = {
             "iteration": iteration,
             "solve_rate": solve_rate,
             "buffer_size": len(records),
+            "novel_pool_size": len(novel_keys),
+            "novel_sample_share": effective_novel_share,
             "loss": avg_loss,
             "top1_acc": avg_acc,
             "num_solved": num_solved,
@@ -434,8 +518,11 @@ def run_code_selfplay(
         print(
             f"[Iter {iteration}/{iterations}] "
             f"solve_rate={solve_rate:.3f} ({num_solved}/{len(problems)}) "
-            f"new={num_new} buffer={len(records)} loss={avg_loss:.4f} acc={avg_acc:.3f} "
-            f"solved_tasks={solved_tasks_str}"
+            f"new={num_new} buffer={len(records)} "
+            f"novel_pool={len(novel_keys)} novel_share={effective_novel_share:.2%} "
+            f"loss={avg_loss:.4f} acc={avg_acc:.3f} "
+            f"solved_tasks={solved_tasks_str}",
+            flush=True,
         )
 
         extra = {"iteration": iteration, "best_solve_rate": max(best_solve_rate, solve_rate)}
@@ -500,6 +587,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--rollout-temp", type=float, default=0.0)
     parser.add_argument("--max-unsolved-per-iter", type=int, default=15)
     parser.add_argument("--novel-task-weight", type=int, default=3)
+    parser.add_argument("--novel-batch-ratio", type=float, default=0.25)
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--resume", action="store_true")
     return parser.parse_args(argv)
@@ -534,6 +622,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         rollout_temp=args.rollout_temp,
         max_unsolved_per_iter=args.max_unsolved_per_iter,
         novel_task_weight=args.novel_task_weight,
+        novel_batch_ratio=args.novel_batch_ratio,
     )
 
 

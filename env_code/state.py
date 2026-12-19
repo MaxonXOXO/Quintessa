@@ -50,6 +50,7 @@ class CodeSynthesisState:
     history: tuple[tuple[AstPath, int], ...] = ()
     is_solved: bool = False
     pass_ratio: float = 0.0
+    soft_score: float = 0.0
     verify_result: CodeVerifyResult | None = None
 
     def __post_init__(self) -> None:
@@ -179,6 +180,7 @@ class CodeSynthesisState:
 
         solved = False
         ratio = 0.0
+        soft = 0.0
         v_res: CodeVerifyResult | None = None
         if not has_holes(new_tree):
             v_res = verify_program(
@@ -188,6 +190,7 @@ class CodeSynthesisState:
             )
             solved = v_res.is_solved
             ratio = v_res.pass_ratio
+            soft = v_res.soft_score
 
         return CodeSynthesisState(
             io_examples=self.io_examples,
@@ -199,6 +202,7 @@ class CodeSynthesisState:
             history=self.history + ((tuple(int(i) for i in node_path), int(rule_id)),),
             is_solved=solved,
             pass_ratio=ratio,
+            soft_score=soft,
             verify_result=v_res,
         )
 

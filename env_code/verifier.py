@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import copy
 from dataclasses import dataclass
+import math
 import sys
 from typing import Any, Sequence
 
@@ -60,6 +61,7 @@ class CodeVerifyResult:
     total: int
     code: str
     error: str | None = None
+    soft_score: float = 0.0
 
 
 def _validate_ast_safety(tree: ast.AST) -> str | None:
@@ -171,6 +173,48 @@ def evaluate_program(
     return outputs, code_str, None
 
 
+def _is_numeric_non_bool(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def compute_example_soft_score(actual: Any, expected: Any) -> float:
+    """Compute continuous partial-credit score in [0.0, 1.0] for one I/O example."""
+    if _results_equal(actual, expected):
+        return 1.0
+
+    # List outputs: length credit (<= 0.15) + element match/closeness credit (<= 0.70)
+    if isinstance(actual, list) and isinstance(expected, list):
+        len_a, len_e = len(actual), len(expected)
+        if len_a == len_e:
+            len_credit = 0.15
+        else:
+            len_credit = 0.15 * min(len_a, len_e) / max(1, max(len_a, len_e))
+
+        aligned = min(len_a, len_e)
+        denom = max(1, max(len_a, len_e))
+        if aligned == 0:
+            elem_credit = 0.0
+        else:
+            elem_sum = 0.0
+            for a_i, e_i in zip(actual[:aligned], expected[:aligned]):
+                if _results_equal(a_i, e_i):
+                    elem_sum += 1.0
+                elif _is_numeric_non_bool(a_i) and _is_numeric_non_bool(e_i):
+                    elem_sum += 0.5 / (1.0 + abs(float(a_i) - float(e_i)))
+            elem_credit = 0.70 * (elem_sum / denom)
+
+        return min(0.85, len_credit + elem_credit)
+
+    # Scalar numeric outputs (excluding bool mismatches)
+    if _is_numeric_non_bool(actual) and _is_numeric_non_bool(expected):
+        diff = abs(float(actual) - float(expected))
+        scale = max(1.0, abs(float(expected)))
+        score = 0.10 + 0.70 / (1.0 + diff / scale)
+        return min(0.80, score)
+
+    return 0.0
+
+
 def verify_program(
     tree: ast.AST,
     io_examples: Sequence[tuple[Sequence[Any], Any]],
@@ -200,6 +244,7 @@ def verify_program(
         )
 
     passed = 0
+    soft_score_sum = 0.0
     first_error: str | None = None
 
     for raw_inputs, expected in io_examples:
@@ -207,11 +252,15 @@ def verify_program(
             actual = _run_solve_step_limited(solve_fn, raw_inputs, max_exec_steps)
             if _results_equal(actual, expected):
                 passed += 1
+                soft_score_sum += 1.0
+            else:
+                soft_score_sum += compute_example_soft_score(actual, expected)
         except Exception as exc:
             if first_error is None:
                 first_error = f"{type(exc).__name__}: {exc}"
 
     pass_ratio = passed / total
+    soft_score = soft_score_sum / total
     is_solved = passed == total
     return CodeVerifyResult(
         is_solved=is_solved,
@@ -220,4 +269,5 @@ def verify_program(
         total=total,
         code=code_str,
         error=first_error if not is_solved else None,
+        soft_score=soft_score,
     )

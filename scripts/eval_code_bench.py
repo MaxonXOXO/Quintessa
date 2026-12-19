@@ -198,6 +198,7 @@ def _evaluate_suite(
     min_prior_prob: float = 0.0,
     rollout_depth: int = 0,
     rollout_temp: float = 0.0,
+    label: str = "",
 ) -> dict[str, Any]:
     per_tier: dict[str, Any] = {}
     raw_by_task: dict[str, dict[str, Any]] = {}
@@ -220,9 +221,17 @@ def _evaluate_suite(
             rollout_depth=rollout_depth,
             rollout_temp=rollout_temp,
         )
-        per_tier[str(tier)] = _summarize_code_bucket(
+        t_stats = _summarize_code_bucket(
             t_solved, t_ratios, t_sims, t_s_scores, t_u_scores
         )
+        per_tier[str(tier)] = t_stats
+        if label:
+            print(
+                f"[Eval:{label}] Tier {tier} done: "
+                f"{t_stats['num_solved']}/{t_stats['num_problems']} "
+                f"({t_stats['solve_rate']:.3f}), avg_sims={t_stats['avg_simulations']:.1f}",
+                flush=True,
+            )
         _accumulate_by_task(raw_by_task, probs, t_solved, t_ratios, t_sims, is_ood=False)
         overall_solved.extend(t_solved)
         overall_ratios.extend(t_ratios)
@@ -251,9 +260,17 @@ def _evaluate_suite(
             rollout_depth=rollout_depth,
             rollout_temp=rollout_temp,
         )
-        out["ood_unseen"] = _summarize_code_bucket(
+        ood_stats = _summarize_code_bucket(
             o_solved, o_ratios, o_sims, o_s_scores, o_u_scores
         )
+        out["ood_unseen"] = ood_stats
+        if label:
+            print(
+                f"[Eval:{label}] OOD Unseen done: "
+                f"{ood_stats['num_solved']}/{ood_stats['num_problems']} "
+                f"({ood_stats['solve_rate']:.3f}), avg_sims={ood_stats['avg_simulations']:.1f}",
+                flush=True,
+            )
         _accumulate_by_task(
             raw_by_task, ood_problems, o_solved, o_ratios, o_sims, is_ood=True
         )
@@ -273,7 +290,9 @@ def format_code_markdown_summary(report: dict[str, Any]) -> str:
         "|---|---|---:|---:|---:|---:|---:|---:|",
     ]
     for label, key in (("Uniform MCTS", "uniform"), ("Quintessa v3", "quintessa")):
-        block = report[key]
+        block = report.get(key)
+        if not block:
+            continue
         for tier_key, stats in sorted(block["per_tier"].items()):
             lines.append(
                 f"| {label} | Tier {tier_key} | "
@@ -350,6 +369,7 @@ def evaluate_code_benchmark(
     min_prior_prob: float = 0.0,
     rollout_depth: int = 0,
     rollout_temp: float = 0.0,
+    skip_uniform: bool = False,
 ) -> dict[str, Any]:
     """Run held-out batched evaluation comparing Uniform MCTS vs Quintessa v3."""
     raw_cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -397,16 +417,19 @@ def evaluate_code_benchmark(
     def _quintessa_batch_fn(states: list[Any]):
         return model.predict_states_batch(states, amp_dtype=resolved_amp)
 
-    uniform_metrics = _evaluate_suite(
-        problems_by_tier=problems_by_tier,
-        ood_problems=ood_problems,
-        batch_predict_fn=uniform_code_batch_evaluator,
-        single_eval_fn=uniform_code_single_evaluator,
-        search_cfg=uniform_search_cfg,
-        mcts_batch_size=mcts_batch_size,
-        eval_seed=eval_seed,
-        prior_temp=1.0,
-    )
+    uniform_metrics: dict[str, Any] | None = None
+    if not skip_uniform:
+        uniform_metrics = _evaluate_suite(
+            problems_by_tier=problems_by_tier,
+            ood_problems=ood_problems,
+            batch_predict_fn=uniform_code_batch_evaluator,
+            single_eval_fn=uniform_code_single_evaluator,
+            search_cfg=uniform_search_cfg,
+            mcts_batch_size=mcts_batch_size,
+            eval_seed=eval_seed,
+            prior_temp=1.0,
+            label="Uniform MCTS",
+        )
     quintessa_metrics = _evaluate_suite(
         problems_by_tier=problems_by_tier,
         ood_problems=ood_problems,
@@ -419,6 +442,7 @@ def evaluate_code_benchmark(
         min_prior_prob=float(min_prior_prob),
         rollout_depth=int(rollout_depth),
         rollout_temp=float(rollout_temp),
+        label="Quintessa v3",
     )
 
     report: dict[str, Any] = {
@@ -432,10 +456,12 @@ def evaluate_code_benchmark(
         "rollout_depth": int(rollout_depth),
         "rollout_temp": float(rollout_temp),
         "c_puct": float(quintessa_search_cfg.c_puct),
+        "skip_uniform": bool(skip_uniform),
         "ood_tasks": ood_list,
-        "uniform": uniform_metrics,
         "quintessa": quintessa_metrics,
     }
+    if uniform_metrics is not None:
+        report["uniform"] = uniform_metrics
 
     print(format_code_markdown_summary(report))
     if out_json is not None:
@@ -465,6 +491,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--min-prior-prob", type=float, default=0.0)
     parser.add_argument("--rollout-depth", type=int, default=0)
     parser.add_argument("--rollout-temp", type=float, default=0.0)
+    parser.add_argument("--skip-uniform", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -486,6 +513,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         min_prior_prob=args.min_prior_prob,
         rollout_depth=args.rollout_depth,
         rollout_temp=args.rollout_temp,
+        skip_uniform=args.skip_uniform,
     )
 
 

@@ -28,9 +28,15 @@ class CodeTrajectoryRecord:
     actions: list[tuple[list[int], int]]
     solved: bool
     final_pass_ratio: float
+    soft_score: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize record into JSON-compatible dictionary."""
+        effective_soft = (
+            float(self.soft_score)
+            if self.soft_score is not None
+            else float(self.final_pass_ratio)
+        )
         return {
             "problem_id": str(self.problem_id),
             "tier": int(self.tier),
@@ -41,6 +47,7 @@ class CodeTrajectoryRecord:
             ],
             "solved": bool(self.solved),
             "final_pass_ratio": float(self.final_pass_ratio),
+            "soft_score": effective_soft,
         }
 
     @classmethod
@@ -52,6 +59,11 @@ class CodeTrajectoryRecord:
         actions = [
             ([int(i) for i in act[0]], int(act[1])) for act in raw.get("actions", [])
         ]
+        pass_ratio = float(
+            raw.get("final_pass_ratio", 1.0 if raw["solved"] else 0.0)
+        )
+        raw_soft = raw.get("soft_score")
+        soft_val = float(raw_soft) if raw_soft is not None else pass_ratio
         return cls(
             problem_id=str(raw["problem_id"]),
             tier=int(raw["tier"]),
@@ -59,7 +71,8 @@ class CodeTrajectoryRecord:
             io_examples=io_examples,
             actions=actions,
             solved=bool(raw["solved"]),
-            final_pass_ratio=float(raw.get("final_pass_ratio", 1.0 if raw["solved"] else 0.0)),
+            final_pass_ratio=pass_ratio,
+            soft_score=soft_val,
         )
 
 
@@ -120,12 +133,17 @@ class CodeStepDataset(Dataset):
             )
             total_steps = len(rec.actions)
 
+            partial_val = (
+                float(rec.soft_score)
+                if rec.soft_score is not None
+                else float(rec.final_pass_ratio)
+            )
             if total_steps == 0 and not rec.solved:
                 self._append_sample(
                     state=state,
                     target_path=None,
                     target_rule_id=None,
-                    target_score=float(rec.final_pass_ratio) * 0.5,
+                    target_score=partial_val * 0.5,
                 )
                 continue
 
@@ -142,7 +160,7 @@ class CodeStepDataset(Dataset):
                         target_score=target_score,
                     )
                 else:
-                    target_score = float(rec.final_pass_ratio) * 0.5
+                    target_score = partial_val * 0.5
                     self._append_sample(
                         state=state,
                         target_path=None,

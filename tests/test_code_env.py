@@ -259,3 +259,51 @@ def test_procedural_code_generator_diversity_and_ood_guard() -> None:
             spec = _TASK_BY_NAME[ex_name]
             ref_outs = [spec.reference_fn(list(inp[0])) for inp, _ in p.io_examples]
             assert outputs != ref_outs
+
+
+def test_verify_program_soft_partial_credit_scoring() -> None:
+    # 1. Exact match -> solved=True, soft_score=1.0
+    exact_ast = ast.parse("def solve(VAR_0):\n    return [x if x > 0 else 0 for x in VAR_0]")
+    # Note: list comprehension has no safety error; use plain for-loop matching grammar
+    clamp_ast = ast.parse(
+        "def solve(VAR_0):\n"
+        "    VAR_1 = []\n"
+        "    for VAR_2 in VAR_0:\n"
+        "        if VAR_2 > 0:\n"
+        "            VAR_1.append(VAR_2)\n"
+        "        else:\n"
+        "            VAR_1.append(0)\n"
+        "    return VAR_1"
+    )
+    clamp_io = [(([-3, 0, 2, -1, 5],), [0, 0, 2, 0, 5])]
+    res_exact = verify_program(clamp_ast, clamp_io)
+    assert res_exact.is_solved is True
+    assert res_exact.soft_score == pytest.approx(1.0)
+
+    # 2. Partial list match (matches 3 of 5 elements -> e.g., copy VAR_0 directly)
+    id_ast = ast.parse("def solve(VAR_0):\n    return VAR_0")
+    res_list_partial = verify_program(id_ast, clamp_io)
+    assert res_list_partial.is_solved is False
+    assert res_list_partial.pass_ratio == pytest.approx(0.0)
+    assert 0.0 < res_list_partial.soft_score < 0.86
+
+    # 3. Scalar close vs far outputs (smooth monotonic closeness gradient, <= 0.80)
+    scalar_io = [(([1, 2, 3],), 10)]
+    ast_close = ast.parse("def solve(VAR_0):\n    return 9")
+    ast_far = ast.parse("def solve(VAR_0):\n    return 100")
+    res_close = verify_program(ast_close, scalar_io)
+    res_far = verify_program(ast_far, scalar_io)
+    assert res_close.is_solved is False
+    assert res_far.is_solved is False
+    assert 0.0 < res_far.soft_score < res_close.soft_score <= 0.80
+
+    # 4. Wrong type & crash -> solved=False, soft_score=0.0
+    wrong_type_ast = ast.parse("def solve(VAR_0):\n    return 0")
+    res_wrong_type = verify_program(wrong_type_ast, clamp_io)
+    assert res_wrong_type.is_solved is False
+    assert res_wrong_type.soft_score == pytest.approx(0.0)
+
+    crash_ast = ast.parse("def solve(VAR_0):\n    return 1 // 0")
+    res_crash = verify_program(crash_ast, scalar_io)
+    assert res_crash.is_solved is False
+    assert res_crash.soft_score == pytest.approx(0.0)

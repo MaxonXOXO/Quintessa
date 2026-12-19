@@ -19,7 +19,10 @@ from model.heads import QuintessaSystemOne, SystemOneOutput
 from model.transformer import ModelConfig
 from scripts.eval_code_bench import main as eval_code_main
 from scripts.generate_code_data import main as generate_code_main
-from scripts.train_code_selfplay import main as selfplay_code_main
+from scripts.train_code_selfplay import (
+    build_prioritized_sample_weights,
+    main as selfplay_code_main,
+)
 from scripts.train_code_supervised import main as supervised_code_main
 from training.code_dataset import (
     CodeStepDataset,
@@ -404,6 +407,39 @@ def test_generate_supervised_selfplay_and_eval_smoke(
     assert "max_element" in report_data["quintessa"]["by_task"]
     assert report_data["quintessa"]["by_task"]["max_element"]["is_ood"] is True
 
+    # 5. eval_code_bench with --skip-uniform
+    skip_report_path = tmp_path / "eval_skip_uniform.json"
+    eval_code_main(
+        [
+            "--config",
+            str(cfg_path),
+            "--ckpt",
+            str(sp_ckpt_dir / "latest.pt"),
+            "--eval-seed",
+            "999999",
+            "--problems-per-tier",
+            "1",
+            "--simulations",
+            "2",
+            "--mcts-batch-size",
+            "2",
+            "--device",
+            "cpu",
+            "--amp-dtype",
+            "none",
+            "--skip-uniform",
+            "--out-json",
+            str(skip_report_path),
+        ]
+    )
+    skip_out = capsys.readouterr().out
+    assert "[Eval:Quintessa v3]" in skip_out
+    assert "Uniform MCTS" not in skip_out
+    skip_data = json.loads(skip_report_path.read_text(encoding="utf-8"))
+    assert skip_data["skip_uniform"] is True
+    assert "uniform" not in skip_data
+    assert "quintessa" in skip_data
+
 
 def test_compute_code_loss_masked_label_smoothing_no_explosion() -> None:
     # Batch size 3, seq_len 4, num_rules 6 -> 24 total action slots with mixed legal counts
@@ -475,3 +511,25 @@ def test_compute_code_loss_masked_label_smoothing_no_explosion() -> None:
     assert torch.isfinite(score.grad).all()
     # Illegal/padded slots must receive zero gradient
     assert torch.all(choice_logits.grad[legal_mask == False] == 0.0)  # noqa: E712
+
+
+def test_prioritized_novel_task_sampling_maintains_ratio() -> None:
+    # Simulate 3600 base samples + 10 novel discovery samples
+    sample_is_novel = [False] * 3600 + [True] * 10
+    weights, eff_share = build_prioritized_sample_weights(
+        sample_is_novel, novel_batch_ratio=0.25
+    )
+    assert eff_share == pytest.approx(0.25)
+
+    novel_mass = sum(w for w, flag in zip(weights, sample_is_novel) if flag)
+    total_mass = sum(weights)
+    assert novel_mass / total_mass == pytest.approx(0.25)
+
+    # Empirical draw check via WeightedRandomSampler
+    torch.manual_seed(42)
+    sampler = torch.utils.data.WeightedRandomSampler(
+        weights=weights, num_samples=4000, replacement=True
+    )
+    drawn = list(sampler)
+    empirical_ratio = sum(1 for idx in drawn if sample_is_novel[idx]) / len(drawn)
+    assert 0.21 <= empirical_ratio <= 0.29

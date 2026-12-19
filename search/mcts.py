@@ -384,6 +384,12 @@ class MCTS:
                 return act
         return acts[-1]
 
+    @staticmethod
+    def _terminal_partial_credit(state: Any) -> float:
+        soft = float(getattr(state, "soft_score", 0.0) or 0.0)
+        exact = float(getattr(state, "pass_ratio", 0.0) or 0.0)
+        return max(soft, exact) * 0.5
+
     def _rollout_from_node(
         self,
         node: MCTSNode,
@@ -401,8 +407,7 @@ class MCTS:
         if rollout_state.is_solved:
             return 1.0, rollout_state
         if rollout_state.is_terminal:
-            credit = float(getattr(rollout_state, "pass_ratio", 0.0)) * 0.5
-            return max(leaf_value, credit), None
+            return max(leaf_value, self._terminal_partial_credit(rollout_state)), None
 
         for _ in range(1, self.rollout_depth):
             acts = self._state_legal_actions(rollout_state)
@@ -418,8 +423,7 @@ class MCTS:
             if rollout_state.is_solved:
                 return 1.0, rollout_state
             if rollout_state.is_terminal:
-                credit = float(getattr(rollout_state, "pass_ratio", 0.0)) * 0.5
-                return max(leaf_value, credit), None
+                return max(leaf_value, self._terminal_partial_credit(rollout_state)), None
 
         return leaf_value, None
 
@@ -493,7 +497,7 @@ class MCTS:
                 if solved_state is None:
                     solved_state = node.state
             elif node.state.is_terminal or node.is_expanded:
-                value = 0.0
+                value = self._terminal_partial_credit(node.state)
             else:
                 nodes_expanded += 1
                 value, backprop_node, immediate_solved = self._expand_node(
@@ -571,7 +575,9 @@ class MCTS:
                         solved_states[tree_idx] = node.state
                     ready_backups.append((tree_idx, node, 1.0))
                 elif node.state.is_terminal or node.is_expanded:
-                    ready_backups.append((tree_idx, node, 0.0))
+                    ready_backups.append(
+                        (tree_idx, node, self._terminal_partial_credit(node.state))
+                    )
                 else:
                     nodes_exp[tree_idx] += 1
                     candidates = self._collect_candidates(node.state, path_keys)
@@ -627,8 +633,7 @@ class MCTS:
                             value = 1.0
                             r_done = True
                         elif r_state.is_terminal:
-                            credit = float(getattr(r_state, "pass_ratio", 0.0)) * 0.5
-                            value = max(value, credit)
+                            value = max(value, self._terminal_partial_credit(r_state))
                             r_done = True
                         rollout_entries.append(
                             {
@@ -691,8 +696,9 @@ class MCTS:
                             entry["value"] = 1.0
                             entry["done"] = True
                         elif nxt.is_terminal:
-                            credit = float(getattr(nxt, "pass_ratio", 0.0)) * 0.5
-                            entry["value"] = max(entry["value"], credit)
+                            entry["value"] = max(
+                                entry["value"], self._terminal_partial_credit(nxt)
+                            )
                             entry["done"] = True
 
                 for entry in rollout_entries:
