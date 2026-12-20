@@ -115,6 +115,8 @@ class LocalSolver:
         )
         self.raw_names = bool(raw_names)
         self.active_adapter_path: str | None = None
+        self._adapter_cache: dict[tuple[str, str | None], Any] = {}
+        self._active_swap_key: tuple[str, str | None] | None = None
         self.model_cfg = ModelConfig.from_yaml(config_path)
         base = SearchConfig.from_yaml(config_path)
         self.search_cfg = replace(
@@ -134,37 +136,68 @@ class LocalSolver:
 
         self._apply_adapter_for_cartridge(self.cartridge, adapter_path=adapter_path)
 
+    def _resolve_adapter_path(
+        self,
+        cart: Cartridge,
+        adapter_path: str | Path | None = None,
+    ) -> str | None:
+        if adapter_path is not None:
+            return str(Path(adapter_path))
+        if (
+            cart.manifest.default_adapter_path is not None
+            and is_adapter_checkpoint(cart.manifest.default_adapter_path)
+        ):
+            return str(Path(cart.manifest.default_adapter_path))
+        return None
+
     def _apply_adapter_for_cartridge(
         self,
         cart: Cartridge,
         adapter_path: str | Path | None = None,
     ) -> None:
-        resolved: Path | None = None
-        if adapter_path is not None:
-            resolved = Path(adapter_path)
-        elif (
-            cart.manifest.default_adapter_path is not None
-            and is_adapter_checkpoint(cart.manifest.default_adapter_path)
-        ):
-            resolved = Path(cart.manifest.default_adapter_path)
+        resolved = self._resolve_adapter_path(cart, adapter_path=adapter_path)
+        cache_key = (cart.manifest.name, resolved)
 
         if resolved is not None:
-            adapter, _meta = load_adapter(resolved, device=self.device)
-            adapter.eval()
+            adapter = self._adapter_cache.get(cache_key)
+            if adapter is None:
+                adapter, _meta = load_adapter(Path(resolved), device=self.device)
+                adapter.eval()
+                self._adapter_cache[cache_key] = adapter
             attach_adapter(self.model, adapter)
-            self.active_adapter_path = str(resolved)
+            self.active_adapter_path = resolved
         else:
             detach_adapter(self.model)
             self.active_adapter_path = None
+        self._active_swap_key = cache_key
 
     def swap_cartridge(
         self,
         name: str,
         adapter_path: str | Path | None = None,
     ) -> tuple[str, float]:
-        """Hot-swap the active Cartridge and CartridgeAdapter on the loaded backbone."""
+        """Hot-swap the active Cartridge and CartridgeAdapter on the loaded backbone.
+
+        Uses an in-memory adapter cache keyed by `(cartridge_name, resolved_adapter_path)`
+        and short-circuits as a no-op if that exact pair is already mounted.
+        """
         t0 = time.perf_counter()
-        new_cart = load_cartridge(name)
+        if name == self.cartridge.manifest.name:
+            resolved_same = (
+                str(Path(adapter_path))
+                if adapter_path is not None
+                else self._resolve_adapter_path(self.cartridge, adapter_path=None)
+            )
+            if self._active_swap_key == (name, resolved_same):
+                return name, 0.0
+            new_cart = self.cartridge
+        else:
+            new_cart = load_cartridge(name)
+            resolved_new = self._resolve_adapter_path(new_cart, adapter_path=adapter_path)
+            if self._active_swap_key == (new_cart.manifest.name, resolved_new):
+                self.cartridge = new_cart
+                return new_cart.manifest.name, 0.0
+
         self._apply_adapter_for_cartridge(new_cart, adapter_path=adapter_path)
         self.cartridge = new_cart
         latency_ms = (time.perf_counter() - t0) * 1000.0

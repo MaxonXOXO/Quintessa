@@ -1,0 +1,228 @@
+"""Unit tests for scripts/ollama_bridge.py (mocked Ollama HTTP + 3-pass bridge)."""
+
+from __future__ import annotations
+
+import io
+import json
+from unittest.mock import patch
+
+import pytest
+
+from scripts.ollama_bridge import (
+    OllamaBridge,
+    build_extraction_system_prompt,
+    extract_json_object,
+    ollama_chat,
+    parse_args,
+    parse_extracted_spec,
+    run_chat_repl,
+)
+from scripts.solve_local import SolveReport
+
+
+class _FakeSolver:
+    def __init__(self) -> None:
+        self.active = "python_core"
+        self.swaps: list[str] = []
+        self.solves: list[tuple[str, str]] = []
+
+    def swap_cartridge(self, name: str, adapter_path=None) -> tuple[str, float]:
+        self.active = name
+        self.swaps.append(name)
+        return name, 1.25
+
+    def solve(self, raw_io: str) -> SolveReport:
+        self.solves.append((self.active, raw_io))
+        if self.active == "intel_8080":
+            return SolveReport(True, "ADD B\nHLT\n; 11 T-states", 2, 2, 18, 42.0)
+        return SolveReport(
+            True,
+            "def solve(VAR_0):\n    results = []\n    for item in VAR_0:\n        if item % 2 == 0:\n            results.append(item)\n    return results",
+            3,
+            3,
+            54,
+            120.0,
+        )
+
+
+def test_extract_json_object_variants() -> None:
+    raw = '{"cartridge": "python_core", "io_spec": [[[1], 1]]}'
+    assert extract_json_object(raw)["cartridge"] == "python_core"
+
+    fenced = 'Sure! Here is the spec:\n```json\n{"cartridge": "intel_8080", "io_spec": [[{"A": 1}, {"A": 2}]]}\n```\nDone.'
+    assert extract_json_object(fenced)["cartridge"] == "intel_8080"
+
+    with_prose = 'Output: {"cartridge": "none", "reason": "SQL not supported"} thanks.'
+    assert extract_json_object(with_prose)["cartridge"] == "none"
+
+    with pytest.raises(ValueError):
+        extract_json_object("no json here at all")
+
+
+def test_ollama_chat_uses_stdlib_urllib() -> None:
+    captured: dict = {}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps({"message": {"role": "assistant", "content": "ok"}}).encode("utf-8")
+
+    def _fake_urlopen(req, timeout=None):
+        captured["url"] = req.full_url
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _FakeResp()
+
+    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        reply = ollama_chat(
+            [{"role": "user", "content": "hi"}],
+            model="gemma4:e4b",
+            ollama_url="http://localhost:11434",
+        )
+
+    assert reply == "ok"
+    assert captured["url"] == "http://localhost:11434/api/chat"
+    assert captured["body"]["model"] == "gemma4:e4b"
+    assert captured["body"]["stream"] is False
+
+
+def test_extraction_prompt_contains_hygiene_rules_and_cartridges() -> None:
+    prompt = build_extraction_system_prompt(["python_core", "intel_8080"])
+    assert "python_core" in prompt
+    assert "intel_8080" in prompt
+    assert "[[], []]" in prompt
+    assert "0..255" in prompt
+    assert '"cartridge": "none"' in prompt
+
+
+def test_bridge_auto_hot_swap_python_and_intel_8080() -> None:
+    solver = _FakeSolver()
+    outputs: list[str] = []
+    responses = iter(
+        [
+            # Pass 1 for Python
+            json.dumps(
+                {
+                    "cartridge": "python_core",
+                    "io_spec": [[[1, 2, 3, 4], [2, 4]], [[-1, 3], []], [[], []]],
+                    "fn_name": "filter_even",
+                    "arg_name": "numbers",
+                }
+            ),
+            # Pass 3 for Python
+            "Verified filter_even returns all even integers.",
+            # Pass 1 for 8080
+            json.dumps(
+                {
+                    "cartridge": "intel_8080",
+                    "io_spec": [[{"A": 5, "B": 3}, {"A": 8}], [{"A": 10, "B": 2}, {"A": 12}]],
+                }
+            ),
+            # Pass 3 for 8080
+            "Verified ADD B; HLT adds A and B in 11 T-states.",
+        ]
+    )
+
+    bridge = OllamaBridge(
+        solver=solver,  # type: ignore[arg-type]
+        chat_fn=lambda _msgs: next(responses),
+        output_fn=outputs.append,
+    )
+
+    res_py = bridge.run_prompt("Write a function to filter even numbers from a list.")
+    assert res_py.report is not None and res_py.report.solved is True
+    assert "def filter_even(numbers):" in (res_py.report.code or "")
+    assert res_py.swap_ms == pytest.approx(1.25)
+
+    res_8080 = bridge.run_prompt("Write Intel 8080 assembly to add B into A.")
+    assert res_8080.report is not None and res_8080.report.solved is True
+    assert "ADD B" in (res_8080.report.code or "")
+    assert solver.swaps == ["python_core", "intel_8080"]
+    assert "11 T-states" in res_8080.narration
+
+
+def test_bridge_out_of_scope_rejection() -> None:
+    solver = _FakeSolver()
+    bridge = OllamaBridge(
+        solver=solver,  # type: ignore[arg-type]
+        chat_fn=lambda _msgs: '{"cartridge": "none", "reason": "SQL is not supported"}',
+        output_fn=lambda _s: None,
+    )
+    res = bridge.run_prompt("Write a SQL query joining users and orders.")
+    assert res.rejected is True
+    assert res.report is None
+    assert solver.swaps == []
+    assert "SQL" in res.narration
+
+
+def test_bridge_recovers_from_malformed_json() -> None:
+    solver = _FakeSolver()
+    calls = {"n": 0}
+
+    def _flaky_chat(_msgs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return "{not valid json at all"
+        if calls["n"] == 2:
+            return '```json\n{"cartridge": "intel_8080", "io_spec": [[{"A": 2, "B": 3}, {"A": 5}]]}\n```'
+        return "Recovered and verified ADD B; HLT."
+
+    bridge = OllamaBridge(
+        solver=solver,  # type: ignore[arg-type]
+        chat_fn=_flaky_chat,
+        output_fn=lambda _s: None,
+    )
+    res = bridge.run_prompt("Add B to A in 8080")
+    assert res.report is not None and res.report.solved is True
+    assert calls["n"] == 3
+
+
+def test_bridge_cli_defaults_and_repl_commands() -> None:
+    args = parse_args([])
+    assert args.model == "gemma4:e4b"
+    assert args.ollama_url == "http://localhost:11434"
+    assert args.amp_dtype == "bf16"
+    assert args.simulations == 128
+    assert args.show_spec is True
+
+    outputs: list[str] = []
+    inputs = iter([":help", ":cartridges", ":quit"])
+    bridge = OllamaBridge(
+        solver=_FakeSolver(),  # type: ignore[arg-type]
+        chat_fn=lambda _m: "",
+        output_fn=outputs.append,
+    )
+    run_chat_repl(bridge, input_fn=lambda _p: next(inputs), output_fn=outputs.append)
+    joined = "\n".join(outputs)
+    assert "python_core" in joined
+    assert "intel_8080" in joined
+
+
+def test_bridge_arg_name_fallback_defaults_to_nums() -> None:
+    solver = _FakeSolver()
+    responses = iter(
+        [
+            json.dumps(
+                {
+                    "cartridge": "python_core",
+                    "io_spec": [[[1, 2, 3, 4], [2, 4]], [[], []]],
+                    "fn_name": "filter_even_numbers",
+                    "arg_name": None,
+                }
+            ),
+            "Verified filter_even_numbers.",
+        ]
+    )
+    bridge = OllamaBridge(
+        solver=solver,  # type: ignore[arg-type]
+        chat_fn=lambda _msgs: next(responses),
+        output_fn=lambda _s: None,
+    )
+    res = bridge.run_prompt("Filter even numbers")
+    assert res.report is not None and res.report.solved is True
+    assert "def filter_even_numbers(nums):" in (res.report.code or "")
+    assert "VAR_0" not in (res.report.code or "")

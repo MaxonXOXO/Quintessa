@@ -259,3 +259,60 @@ def test_solve_local_adapter_flag_and_repl_cartridge_swap(tmp_path: Path) -> Non
     # Swapping back without adapter path detaches cleanly to base weights
     solver.swap_cartridge("python_core", adapter_path=None)
     assert solver.active_adapter_path is None
+
+
+def test_local_solver_adapter_cache_hit_and_noop_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = {
+        "model": {
+            "vocab_size": 72,
+            "num_rules": 28,
+            "d_model": 32,
+            "n_heads": 2,
+            "n_layers": 1,
+            "d_ff": 64,
+            "max_seq_len": 256,
+            "max_depth": 16,
+            "dropout": 0.0,
+        },
+        "search": {"num_simulations": 8, "c_puct": 1.5, "max_steps": 16},
+    }
+    cfg_path = tmp_path / "tiny.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    base_model = QuintessaSystemOne(ModelConfig.from_yaml(cfg_path))
+    ckpt = tmp_path / "tiny.pt"
+    save_checkpoint_atomic(ckpt, model=base_model, optimizer=None, epoch=0, global_step=0)
+    adapter = CartridgeAdapter.from_model(
+        base_model, vocab_size=72, num_rules=28, rank=4, alpha=8.0, cartridge_name="python_core"
+    )
+    adapter_path = save_adapter(adapter, tmp_path / "py_adapter.pt")
+
+    import scripts.solve_local as solve_mod
+
+    load_calls = {"n": 0}
+    orig_load = solve_mod.load_adapter
+
+    def _counting_load(path, device="cpu"):
+        load_calls["n"] += 1
+        return orig_load(path, device=device)
+
+    monkeypatch.setattr(solve_mod, "load_adapter", _counting_load)
+
+    solver = LocalSolver(config_path=cfg_path, ckpt_path=ckpt, device="cpu", amp_dtype="none")
+    # Repeat swap on already-active base python_core short-circuits as 0.0 ms no-op
+    name, ms = solver.swap_cartridge("python_core", adapter_path=None)
+    assert name == "python_core" and ms == 0.0
+    assert load_calls["n"] == 0
+
+    # First mount loads from disk and populates cache
+    solver.swap_cartridge("python_core", adapter_path=adapter_path)
+    assert load_calls["n"] == 1
+
+    # Repeating the exact same (cartridge, adapter_path) is a 0.0 ms no-op
+    name2, ms2 = solver.swap_cartridge("python_core", adapter_path=adapter_path)
+    assert name2 == "python_core" and ms2 == 0.0
+    assert load_calls["n"] == 1
+
+    # Detach and re-mount same adapter: hits in-memory cache (no second disk load!)
+    solver.swap_cartridge("python_core", adapter_path=None)
+    solver.swap_cartridge("python_core", adapter_path=adapter_path)
+    assert load_calls["n"] == 1
