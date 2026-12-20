@@ -19,6 +19,12 @@ import torch
 from cartridges.base import Cartridge
 from cartridges.naming import apply_heuristic_renames
 from cartridges.registry import get_manifest, list_cartridges, load_cartridge
+from model.adapter import (
+    attach_adapter,
+    detach_adapter,
+    is_adapter_checkpoint,
+    load_adapter,
+)
 from model.heads import QuintessaSystemOne
 from model.transformer import ModelConfig
 from scripts.checkpoint import load_checkpoint
@@ -30,7 +36,7 @@ IOExamples = list[tuple[tuple, Any]]
 
 REPL_HELP = (
     "Enter I/O pairs as: [[1,2,3], 6]; [[-2,0,4], 2]   (each pair is [input, output])\n"
-    "Commands: :help  :quit"
+    "Commands: :cartridge <name> [adapter_path]  :help  :quit"
 )
 
 
@@ -102,11 +108,13 @@ class LocalSolver:
         seed: int = 0,
         cartridge: str | Cartridge = "python_core",
         raw_names: bool = False,
+        adapter_path: str | Path | None = None,
     ) -> None:
         self.cartridge: Cartridge = (
             load_cartridge(cartridge) if isinstance(cartridge, str) else cartridge
         )
         self.raw_names = bool(raw_names)
+        self.active_adapter_path: str | None = None
         self.model_cfg = ModelConfig.from_yaml(config_path)
         base = SearchConfig.from_yaml(config_path)
         self.search_cfg = replace(
@@ -124,10 +132,49 @@ class LocalSolver:
         self.add_dirichlet_noise = bool(add_dirichlet_noise)
         self.seed = seed
 
+        self._apply_adapter_for_cartridge(self.cartridge, adapter_path=adapter_path)
+
+    def _apply_adapter_for_cartridge(
+        self,
+        cart: Cartridge,
+        adapter_path: str | Path | None = None,
+    ) -> None:
+        resolved: Path | None = None
+        if adapter_path is not None:
+            resolved = Path(adapter_path)
+        elif (
+            cart.manifest.default_adapter_path is not None
+            and is_adapter_checkpoint(cart.manifest.default_adapter_path)
+        ):
+            resolved = Path(cart.manifest.default_adapter_path)
+
+        if resolved is not None:
+            adapter, _meta = load_adapter(resolved, device=self.device)
+            adapter.eval()
+            attach_adapter(self.model, adapter)
+            self.active_adapter_path = str(resolved)
+        else:
+            detach_adapter(self.model)
+            self.active_adapter_path = None
+
+    def swap_cartridge(
+        self,
+        name: str,
+        adapter_path: str | Path | None = None,
+    ) -> tuple[str, float]:
+        """Hot-swap the active Cartridge and CartridgeAdapter on the loaded backbone."""
+        t0 = time.perf_counter()
+        new_cart = load_cartridge(name)
+        self._apply_adapter_for_cartridge(new_cart, adapter_path=adapter_path)
+        self.cartridge = new_cart
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        return new_cart.manifest.name, latency_ms
+
     def startup_banner(self) -> str:
         amp_name = "none" if self.amp is None else str(self.amp).replace("torch.", "")
+        adapter_label = self.active_adapter_path or "base"
         return (
-            f"cartridge={self.cartridge.manifest.name} "
+            f"cartridge={self.cartridge.manifest.name} adapter={adapter_label} "
             f"device={self.device} amp_dtype={amp_name} "
             f"simulations={self.search_cfg.num_simulations} "
             f"c_puct={self.search_cfg.c_puct:g} prior_temp={self.prior_temp:g} "
@@ -204,6 +251,7 @@ def run_repl(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
     banner: str | None = None,
+    swap_fn: Callable[[str, str | None], tuple[str, float]] | None = None,
 ) -> None:
     header = banner if banner is not None else "Quintessa interactive solver."
     output_fn(f"{header}\n{REPL_HELP}")
@@ -219,6 +267,22 @@ def run_repl(
             return
         if line in (":h", ":help"):
             output_fn(REPL_HELP)
+            continue
+        if line.startswith(":cartridge"):
+            if swap_fn is None:
+                output_fn("[Error] Cartridge hot-swap is unavailable in this session")
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                output_fn("[Error] Usage: :cartridge <name> [adapter_path]")
+                continue
+            cart_name = parts[1]
+            adapter_arg = parts[2] if len(parts) > 2 else None
+            try:
+                swapped_name, ms = swap_fn(cart_name, adapter_arg)
+                output_fn(f"Swapped to cartridge={swapped_name} in {ms:.2f} ms")
+            except Exception as exc:
+                output_fn(f"[Error] Failed to swap cartridge: {exc}")
             continue
         try:
             examples = parse_io_string(line)
@@ -237,6 +301,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=str,
         default="python_core",
         help="Domain cartridge name to load (default: python_core)",
+    )
+    p.add_argument(
+        "--adapter",
+        type=Path,
+        default=None,
+        help="Optional path to a CartridgeAdapter checkpoint (.pt)",
     )
     p.add_argument(
         "--list-cartridges",
@@ -302,11 +372,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         cartridge=args.cartridge,
         raw_names=args.raw_names,
+        adapter_path=args.adapter,
     )
     if examples is None:
         run_repl(
             solver.solve,
             banner=f"Quintessa interactive solver.\n{solver.startup_banner()}",
+            swap_fn=solver.swap_cartridge,
         )
         return 0
     print(f"Startup: {solver.startup_banner()}")
