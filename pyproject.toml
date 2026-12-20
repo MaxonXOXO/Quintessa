@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["env*", "data*", "env_code*", "data_code*", "model*", "search*", "scripts*", "training*", "interface*"]
+include = ["env*", "data*", "env_code*", "data_code*", "cartridges*", "model*", "search*", "scripts*", "training*", "interface*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

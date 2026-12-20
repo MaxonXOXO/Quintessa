@@ -1,0 +1,227 @@
+"""Unit tests for Quintessa v4.2 Pass 1 — cartridges/python_algo/."""
+
+from __future__ import annotations
+
+import ast
+import subprocess
+import sys
+
+import pytest
+
+from cartridges import (
+    CartridgeProtocol,
+    CartridgeRegistry,
+    get_manifest,
+    load_cartridge,
+)
+from cartridges.naming import apply_heuristic_renames
+from cartridges.python_algo import (
+    ALGO_VOCAB,
+    AlgoProblemGenerator,
+    AlgoRuleID,
+    AlgoSynthesisState,
+    ProceduralAlgoGenerator,
+    get_legal_algo_actions,
+    make_initial_algo_ast,
+    verify_algo_program,
+)
+from search.mcts import MCTS, SearchConfig
+
+
+EXPECTED_15_TASKS = (
+    "is_sorted",
+    "find_index",
+    "dot_product",
+    "prefix_sums",
+    "contains_duplicate",
+    "remove_duplicates",
+    "count_frequencies",
+    "second_largest",
+    "merge_alternating",
+    "count_greater_than_k",
+    "two_sum",
+    "list_intersection",
+    "max_adjacent_diff",
+    "has_pair_with_sum",
+    "filter_greater_than_k",
+)
+
+
+def test_python_algo_import_is_strictly_pytorch_free() -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "import cartridges.python_algo; "
+                "assert 'torch' not in sys.modules, 'torch was imported by python_algo!'"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+
+
+def test_registry_discovers_python_algo_and_manifest_matches() -> None:
+    reg = CartridgeRegistry()
+    names = reg.list_cartridges()
+    assert "python_algo" in names
+
+    m = get_manifest("python_algo")
+    assert m.name == "python_algo"
+    assert m.vocab_size == len(ALGO_VOCAB)
+    assert m.num_rules == len(AlgoRuleID)
+    assert m.max_seq_len == 384
+    assert m.default_adapter_path == "checkpoints/adapters/python_algo_v42.pt"
+
+    cart = load_cartridge("python_algo")
+    assert isinstance(cart, CartridgeProtocol)
+
+
+def test_all_15_benchmark_tasks_replay_cleanly_zero_unk() -> None:
+    gen = AlgoProblemGenerator(seed=42, randomize_io=True)
+    cart = load_cartridge("python_algo")
+    unk_id = ALGO_VOCAB.unk_id
+
+    tasks = gen.list_tasks()
+    assert len(tasks) == 15
+    assert set(tasks) == set(EXPECTED_15_TASKS)
+
+    for task_name in EXPECTED_15_TASKS:
+        spec = gen.generate_problem(task_name=task_name)
+        state = cart.initial_state(spec)
+        assert isinstance(state, AlgoSynthesisState)
+
+        for action in spec.reference_actions:
+            enc = cart.encode(state)
+            assert len(enc.tokens) <= 384, f"{task_name} exceeded 384 tokens: {len(enc.tokens)}"
+            assert unk_id not in enc.tokens, f"{task_name} emitted <UNK> token!"
+            legal = cart.legal_actions(state)
+            assert action in legal, (
+                f"{task_name}: gold action {action[1].name} not legal at {action[0]}"
+            )
+            state = cart.step(state, action)
+
+        assert cart.is_terminal(state), f"{task_name} did not reach terminal state"
+        assert state.is_solved is True, (
+            f"{task_name} failed solve:\n{state.unparse()}\n{state.verify_result}"
+        )
+        assert state.pass_ratio == pytest.approx(1.0)
+        final_enc = cart.encode(state)
+        assert len(final_enc.tokens) <= 384
+        assert unk_id not in final_enc.tokens
+
+
+def test_strict_bool_vs_int_verification() -> None:
+    tree_return_1 = ast.parse("def solve(VAR_0):\n    return 1\n")
+    io_bool = [(([1, 2, 3],), True), (([3, 2, 1],), False)]
+    v = verify_algo_program(tree_return_1, io_bool)
+    assert v.solved is False
+    assert v.pass_ratio == 0.0
+    assert v.soft_score == 0.0
+
+
+def test_scope_and_arity_legal_action_masking() -> None:
+    # 1-arg root state: VAR_1, VAR_2, break, CONST_0/1, dict ops must all be masked
+    t1 = make_initial_algo_ast(arity=1)
+    rules_stmt = {r for _, r in get_legal_algo_actions(t1, arity=1, has_constants=0)}
+    assert AlgoRuleID.STMT_BREAK not in rules_stmt
+    assert AlgoRuleID.STMT_FOR_VAR5_RANGE_MIN_LEN not in rules_stmt
+    assert AlgoRuleID.STMT_FOR_VAR6_RANGE_V5P1 not in rules_stmt
+    assert AlgoRuleID.STMT_FOR_VAR6_RANGE_LEN1 not in rules_stmt
+    assert AlgoRuleID.STMT_DICT_SET_VAR3 not in rules_stmt
+    assert AlgoRuleID.STMT_DICT_INC_VAR3 not in rules_stmt
+    assert AlgoRuleID.STMT_APPEND_VAR3 not in rules_stmt
+
+    # Inside return __HOLE_EXPR__ on 1-arg task: VAR_1, VAR_2, VAR_5, VAR_6, CONST_0/1 masked
+    state = AlgoSynthesisState.from_io([(([1, 2],), 1)], arg_types=("list[int]",), return_type="int")
+    root_path = state.get_legal_actions()[0][0]
+    state = state.apply_action((root_path, AlgoRuleID.STMT_RETURN_EXPR))
+    rules_expr = {r for _, r in state.get_legal_actions()}
+    assert AlgoRuleID.EXPR_VAR_0 in rules_expr
+    assert AlgoRuleID.EXPR_VAR_1 not in rules_expr
+    assert AlgoRuleID.EXPR_VAR_2 not in rules_expr
+    assert AlgoRuleID.EXPR_VAR_5 not in rules_expr
+    assert AlgoRuleID.EXPR_VAR_6 not in rules_expr
+    assert AlgoRuleID.EXPR_CONST_0 not in rules_expr
+    assert AlgoRuleID.EXPR_CONST_1 not in rules_expr
+
+    # With constants=(10, 20), CONST_0 and CONST_1 become legal
+    state_c = AlgoSynthesisState.from_io(
+        [(([1, 2],), 1)], arg_types=("list[int]",), return_type="int", constants=(10, 20)
+    )
+    root_path_c = state_c.get_legal_actions()[0][0]
+    state_c = state_c.apply_action((root_path_c, AlgoRuleID.STMT_RETURN_EXPR))
+    rules_expr_c = {r for _, r in state_c.get_legal_actions()}
+    assert AlgoRuleID.EXPR_CONST_0 in rules_expr_c
+    assert AlgoRuleID.EXPR_CONST_1 in rules_expr_c
+
+
+def test_procedural_algo_generator_unique_and_exclude_tasks() -> None:
+    proc = ProceduralAlgoGenerator(seed=1337, randomize_io=True)
+    problems = proc.generate(count=8, exclude_tasks={"count_frequencies", "prefix_sums"})
+    assert len(problems) >= 4
+    codes = [p.reference_code for p in problems]
+    assert len(set(codes)) == len(codes), "Expected unique generated programs"
+    for p in problems:
+        v = verify_algo_program(ast.parse(p.reference_code or ""), p.io_examples)
+        assert v.solved is True
+
+
+def test_mcts_smoke_on_algo_state() -> None:
+    state = AlgoSynthesisState.from_io(
+        [(([1, 2, 3],), True), (([3, 1],), False)],
+        arg_types=("list[int]",),
+        return_type="bool",
+        max_steps=16,
+    )
+
+    def _uniform_eval(st, legal_actions=None):
+        actions = st.get_legal_actions() if legal_actions is None else legal_actions
+        if not actions:
+            return {}, 0.0
+        p = 1.0 / len(actions)
+        return {a: p for a in actions}, 0.5
+
+    def _uniform_batch(states):
+        return [_uniform_eval(s) for s in states]
+
+    mcts = MCTS(
+        evaluator=_uniform_eval,
+        config=SearchConfig(num_simulations=8, c_puct=1.5, max_steps=16),
+        seed=0,
+    )
+    res_single = mcts.search(state)
+    assert res_single.simulations_run >= 1
+
+    res_batch = mcts.search_batch([state], num_simulations=8, batch_predict_fn=_uniform_batch)
+    assert len(res_batch) == 1
+    assert res_batch[0].simulations_run >= 1
+
+
+def test_naming_heuristics_for_dict_and_nested_loops() -> None:
+    freq_code = (
+        "def solve(VAR_0):\n"
+        "    VAR_3 = {}\n"
+        "    for VAR_5 in VAR_0:\n"
+        "        VAR_3[VAR_5] = VAR_3.get(VAR_5, 0) + 1\n"
+        "    return VAR_3\n"
+    )
+    renamed_freq = apply_heuristic_renames(freq_code)
+    assert "counts" in renamed_freq
+    assert "item" in renamed_freq
+
+    nested_code = (
+        "def solve(VAR_0, VAR_1):\n"
+        "    for VAR_5 in range(len(VAR_0)):\n"
+        "        for VAR_6 in range(VAR_5 + 1, len(VAR_0)):\n"
+        "            if VAR_0[VAR_5] + VAR_0[VAR_6] == VAR_1:\n"
+        "                return [VAR_5, VAR_6]\n"
+        "    return []\n"
+    )
+    renamed_nested = apply_heuristic_renames(nested_code)
+    assert "for i in range" in renamed_nested
+    assert "for j in range" in renamed_nested

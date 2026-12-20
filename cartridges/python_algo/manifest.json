@@ -1,0 +1,9 @@
+{
+  "name": "python_algo",
+  "version": "1.0.0",
+  "description": "Multi-arg algorithmic Python AST synthesis supporting list[int], int, bool, dict[int, int], nested loops, and early returns.",
+  "vocab_size": 93,
+  "num_rules": 71,
+  "max_seq_len": 384,
+  "default_adapter_path": "checkpoints/adapters/python_algo_v42.pt"
+}

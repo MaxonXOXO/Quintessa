@@ -193,7 +193,10 @@ def _infer_local_renames(
 ) -> dict[str, str]:
     """Infer safe heuristic names for canonical locals (VAR_1..VAR_n) in a function."""
     init_empty_list: set[str] = set()
+    init_empty_dict: set[str] = set()
     has_append: set[str] = set()
+    has_dict_get_or_set: set[str] = set()
+    has_membership: set[str] = set()
     init_zero: set[str] = set()
     aug_add_one: set[str] = set()
     aug_add_other: set[str] = set()
@@ -206,16 +209,34 @@ def _infer_local_renames(
                 if isinstance(target, ast.Name) and _CANONICAL_LOCAL_RE.match(target.id):
                     if isinstance(node.value, ast.List) and len(node.value.elts) == 0:
                         init_empty_list.add(target.id)
+                    elif isinstance(node.value, ast.Dict) and len(node.value.keys) == 0:
+                        init_empty_dict.add(target.id)
                     elif _is_constant_int(node.value, 0):
                         init_zero.add(target.id)
+                elif (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and _CANONICAL_LOCAL_RE.match(target.value.id)
+                ):
+                    has_dict_get_or_set.add(target.value.id)
         elif isinstance(node, ast.Call):
             if (
                 isinstance(node.func, ast.Attribute)
-                and node.func.attr == "append"
                 and isinstance(node.func.value, ast.Name)
                 and _CANONICAL_LOCAL_RE.match(node.func.value.id)
             ):
-                has_append.add(node.func.value.id)
+                if node.func.attr == "append":
+                    has_append.add(node.func.value.id)
+                elif node.func.attr == "get":
+                    has_dict_get_or_set.add(node.func.value.id)
+        elif isinstance(node, ast.Compare):
+            for op, comp in zip(node.ops, node.comparators):
+                if (
+                    isinstance(op, (ast.In, ast.NotIn))
+                    and isinstance(comp, ast.Name)
+                    and _CANONICAL_LOCAL_RE.match(comp.id)
+                ):
+                    has_membership.add(comp.id)
         elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
             if isinstance(node.target, ast.Name) and _CANONICAL_LOCAL_RE.match(node.target.id):
                 if _is_constant_int(node.value, 1):
@@ -237,7 +258,10 @@ def _infer_local_renames(
     all_locals = sorted(
         (
             init_empty_list
+            | init_empty_dict
             | has_append
+            | has_dict_get_or_set
+            | has_membership
             | init_zero
             | aug_add_one
             | aug_add_other
@@ -249,14 +273,21 @@ def _infer_local_renames(
     for var in all_locals:
         if var in protected_names:
             continue
-        if var in init_empty_list and var in has_append:
+        if var in init_empty_dict:
+            candidates[var] = "counts" if var in has_dict_get_or_set else "seen"
+        elif var in init_empty_list and var in has_append:
             candidates[var] = "results"
         elif var in init_zero and var in aug_add_one and var not in aug_add_other:
             candidates[var] = "count"
         elif var in init_zero and (var in aug_add_other or var in aug_add_one):
             candidates[var] = "total"
         elif var in for_range_targets:
-            candidates[var] = "idx"
+            if var == "VAR_5":
+                candidates[var] = "i"
+            elif var == "VAR_6":
+                candidates[var] = "j"
+            else:
+                candidates[var] = "idx"
         elif var in for_elem_targets:
             candidates[var] = "item"
 
