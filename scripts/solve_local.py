@@ -1,0 +1,286 @@
+"""Local interactive CLI: synthesize verified Python from I/O examples with Quintessa v3.5."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+from dataclasses import dataclass, replace
+import json
+from pathlib import Path
+import sys
+import time
+from typing import Any, Callable, Sequence
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+import torch
+
+from env_code.state import CodeSynthesisState
+from env_code.verifier import verify_program
+from model.heads import QuintessaSystemOne
+from model.transformer import ModelConfig
+from scripts.checkpoint import load_checkpoint
+from scripts.train_supervised import resolve_device
+from search.mcts import MCTS, SearchConfig
+from training.code_dataset import resolve_amp_dtype
+
+IOExamples = list[tuple[tuple, Any]]
+
+REPL_HELP = (
+    "Enter I/O pairs as: [[1,2,3], 6]; [[-2,0,4], 2]   (each pair is [input, output])\n"
+    "Commands: :help  :quit"
+)
+
+
+@dataclass(frozen=True)
+class SolveReport:
+    solved: bool
+    code: str | None
+    passed: int
+    total: int
+    simulations: int
+    latency_ms: float
+    error: str | None = None
+
+
+def _pair_to_io(pair: Any) -> tuple[tuple, Any]:
+    if isinstance(pair, dict):
+        if "input" not in pair or "output" not in pair:
+            raise ValueError("JSON object pairs need 'input' and 'output' keys")
+        inp, out = pair["input"], pair["output"]
+    elif isinstance(pair, (list, tuple)) and len(pair) == 2:
+        inp, out = pair
+    else:
+        raise ValueError(f"Each pair must be [input, output], got: {pair!r}")
+    return (inp,), out
+
+
+def parse_io_string(text: str) -> IOExamples:
+    """Parse '[[1,2,3], 6]; [[-2,0,4], 2]' into I/O examples (single list argument)."""
+    segments = [s.strip() for s in text.split(";") if s.strip()]
+    if not segments:
+        raise ValueError("No I/O pairs provided")
+    examples: IOExamples = []
+    for seg in segments:
+        try:
+            pair = json.loads(seg)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON pair {seg!r}: {exc}") from exc
+        examples.append(_pair_to_io(pair))
+    return examples
+
+
+def parse_io_json(text: str) -> IOExamples:
+    """Parse a JSON array of [input, output] pairs or {'input','output'} objects."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON: {exc}") from exc
+    if not isinstance(data, list) or not data:
+        raise ValueError("--json-io must be a non-empty JSON array of pairs")
+    return [_pair_to_io(p) for p in data]
+
+
+class LocalSolver:
+    """Loads a Quintessa checkpoint once and solves arbitrary I/O specs."""
+
+    def __init__(
+        self,
+        config_path: Path,
+        ckpt_path: Path,
+        device: str = "auto",
+        amp_dtype: str = "auto",
+        simulations: int = 128,
+        c_puct: float = 1.5,
+        prior_temp: float = 1.0,
+        min_prior_prob: float = 0.0,
+        rollout_depth: int = 0,
+        rollout_temp: float = 0.0,
+        add_dirichlet_noise: bool = False,
+        seed: int = 0,
+    ) -> None:
+        self.model_cfg = ModelConfig.from_yaml(config_path)
+        base = SearchConfig.from_yaml(config_path)
+        self.search_cfg = replace(
+            base, num_simulations=int(simulations), c_puct=float(c_puct)
+        )
+        self.device = resolve_device(device)
+        self.amp = resolve_amp_dtype(amp_dtype, self.device)
+        self.model = QuintessaSystemOne(self.model_cfg).to(self.device)
+        load_checkpoint(ckpt_path, self.model, optimizer=None, map_location=self.device)
+        self.model.eval()
+        self.prior_temp = float(prior_temp)
+        self.min_prior_prob = float(min_prior_prob)
+        self.rollout_depth = int(rollout_depth)
+        self.rollout_temp = float(rollout_temp)
+        self.add_dirichlet_noise = bool(add_dirichlet_noise)
+        self.seed = seed
+
+    def startup_banner(self) -> str:
+        amp_name = "none" if self.amp is None else str(self.amp).replace("torch.", "")
+        return (
+            f"device={self.device} amp_dtype={amp_name} "
+            f"simulations={self.search_cfg.num_simulations} "
+            f"c_puct={self.search_cfg.c_puct:g} prior_temp={self.prior_temp:g} "
+            f"min_prior_prob={self.min_prior_prob:g} "
+            f"rollout_depth={self.rollout_depth} rollout_temp={self.rollout_temp:g} "
+            f"add_dirichlet_noise={self.add_dirichlet_noise} seed={self.seed}"
+        )
+
+    def _batch_predict(self, states: list[Any]):
+        return self.model.predict_states_batch(states, amp_dtype=self.amp)
+
+    def solve(self, io_examples: IOExamples) -> SolveReport:
+        total = len(io_examples)
+        t0 = time.perf_counter()
+        try:
+            root = CodeSynthesisState.from_io(
+                io_examples, max_steps=self.search_cfg.max_steps
+            )
+            searcher = MCTS(
+                evaluator=self.model.predict_state,
+                config=self.search_cfg,
+                seed=self.seed,
+                prior_temp=self.prior_temp,
+                min_prior_prob=self.min_prior_prob,
+                rollout_depth=self.rollout_depth,
+                rollout_temp=self.rollout_temp,
+            )
+            res = searcher.search_batch(
+                [root],
+                num_simulations=self.search_cfg.num_simulations,
+                batch_predict_fn=self._batch_predict,
+                add_dirichlet_noise=self.add_dirichlet_noise,
+            )[0]
+        except Exception as exc:  # e.g. state too long for the model
+            return SolveReport(
+                False, None, 0, total, 0, (time.perf_counter() - t0) * 1000.0, str(exc)
+            )
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+
+        if res.solved and res.final_state is not None:
+            v = verify_program(res.final_state.tree, io_examples)
+            return SolveReport(
+                solved=v.is_solved,
+                code=ast.unparse(res.final_state.tree),
+                passed=v.passed,
+                total=v.total,
+                simulations=res.simulations_run,
+                latency_ms=latency_ms,
+            )
+        return SolveReport(
+            False, None, 0, total, res.simulations_run, latency_ms,
+            "No verified program found within the search budget",
+        )
+
+
+def format_report(report: SolveReport) -> str:
+    lines = []
+    if report.code:
+        lines += ["Synthesized code:", report.code, ""]
+    status = "PASSED" if report.solved else "FAILED"
+    lines.append(f"Verification : {status} ({report.passed}/{report.total} I/O pairs)")
+    lines.append(f"MCTS sims    : {report.simulations}")
+    lines.append(f"Latency      : {report.latency_ms:.1f} ms")
+    if report.error and not report.solved:
+        lines.append(f"Note         : {report.error}")
+    return "\n".join(lines)
+
+
+def run_repl(
+    solve_fn: Callable[[IOExamples], SolveReport],
+    input_fn: Callable[[str], str] = input,
+    output_fn: Callable[[str], None] = print,
+    banner: str | None = None,
+) -> None:
+    header = banner if banner is not None else "Quintessa interactive solver."
+    output_fn(f"{header}\n{REPL_HELP}")
+    while True:
+        try:
+            line = input_fn("io> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            output_fn("")
+            return
+        if not line:
+            continue
+        if line in (":q", ":quit", "exit", "quit"):
+            return
+        if line in (":h", ":help"):
+            output_fn(REPL_HELP)
+            continue
+        try:
+            examples = parse_io_string(line)
+        except ValueError as exc:
+            output_fn(f"[Error] {exc}")
+            continue
+        output_fn(format_report(solve_fn(examples)))
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Interactive local Quintessa v3.5 solver")
+    p.add_argument("--config", type=Path, default=Path("configs/v3_synthesis.yaml"))
+    p.add_argument("--ckpt", type=Path, default=Path("checkpoints/v35_best.pt"))
+    p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    p.add_argument("--amp-dtype", choices=("auto", "bf16", "fp16", "none"), default="auto")
+    p.add_argument("--io", type=str, default=None, help='e.g. "[[1,2,3], 6]; [[-2,0,4], 2]"')
+    p.add_argument("--json-io", type=str, default=None, help="JSON array of [input, output] pairs")
+    p.add_argument("--simulations", type=int, default=128)
+    p.add_argument("--c-puct", type=float, default=1.5)
+    p.add_argument("--prior-temp", type=float, default=1.0)
+    p.add_argument("--min-prior-prob", type=float, default=0.0)
+    p.add_argument("--rollout-depth", type=int, default=0)
+    p.add_argument("--rollout-temp", type=float, default=0.0)
+    p.add_argument(
+        "--add-dirichlet-noise",
+        action="store_true",
+        help="Enable root Dirichlet noise (off by default to match eval_code_bench.py)",
+    )
+    p.add_argument("--seed", type=int, default=0)
+    return p.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.io and args.json_io:
+        print("[Error] Use only one of --io or --json-io", file=sys.stderr)
+        return 2
+    examples: IOExamples | None = None
+    try:
+        if args.io:
+            examples = parse_io_string(args.io)
+        elif args.json_io:
+            examples = parse_io_json(args.json_io)
+    except ValueError as exc:
+        print(f"[Error] {exc}", file=sys.stderr)
+        return 2
+
+    solver = LocalSolver(
+        config_path=args.config,
+        ckpt_path=args.ckpt,
+        device=args.device,
+        amp_dtype=args.amp_dtype,
+        simulations=args.simulations,
+        c_puct=args.c_puct,
+        prior_temp=args.prior_temp,
+        min_prior_prob=args.min_prior_prob,
+        rollout_depth=args.rollout_depth,
+        rollout_temp=args.rollout_temp,
+        add_dirichlet_noise=args.add_dirichlet_noise,
+        seed=args.seed,
+    )
+    if examples is None:
+        run_repl(
+            solver.solve,
+            banner=f"Quintessa interactive solver.\n{solver.startup_banner()}",
+        )
+        return 0
+    print(f"Startup: {solver.startup_banner()}")
+    report = solver.solve(examples)
+    print(format_report(report))
+    return 0 if report.solved else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
