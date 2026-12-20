@@ -1,0 +1,9 @@
+{
+  "name": "intel_8080",
+  "version": "1.0.0",
+  "description": "Cycle-accurate Intel 8080 8-bit assembly synthesis over register and flag I/O specs (zero Z80 bleed).",
+  "vocab_size": 67,
+  "num_rules": 33,
+  "max_seq_len": 384,
+  "default_adapter_path": "checkpoints/adapters/intel_8080.pt"
+}

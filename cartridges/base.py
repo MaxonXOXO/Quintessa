@@ -185,3 +185,57 @@ class Cartridge(ABC):
     @abstractmethod
     def generate_problem(self, rng: random.Random, tier: int = 1) -> ProblemSpec:
         """Generate a single verifiable ProblemSpec for the requested tier."""
+
+    def parse_spec(self, raw_text: str) -> ProblemSpec:
+        """Parse a user-supplied CLI/REPL specification string into a ProblemSpec.
+
+        Default accepts semicolon-separated JSON `[input, output]` pairs or a
+        JSON array of `[input, output]` pairs / `{"input": ..., "output": ...}` objects.
+        Domain cartridges (e.g. `intel_8080`) may override this for custom syntax.
+        """
+        text = raw_text.strip()
+        if not text:
+            raise ValueError("No specification provided")
+
+        def _pair_to_io(pair: Any) -> tuple[tuple[Any, ...], Any]:
+            if isinstance(pair, dict):
+                if "input" not in pair or "output" not in pair:
+                    raise ValueError("JSON object pairs need 'input' and 'output' keys")
+                return (pair["input"],), pair["output"]
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                return (pair[0],), pair[1]
+            raise ValueError(f"Each pair must be [input, output], got: {pair!r}")
+
+        examples: list[tuple[tuple[Any, ...], Any]] = []
+        if ";" in text:
+            segments = [s.strip() for s in text.split(";") if s.strip()]
+            for seg in segments:
+                try:
+                    pair = json.loads(seg)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"Invalid JSON pair {seg!r}: {exc}") from exc
+                examples.append(_pair_to_io(pair))
+        else:
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JSON spec {text!r}: {exc}") from exc
+            if (
+                isinstance(parsed, list)
+                and parsed
+                and all(
+                    (isinstance(item, list) and len(item) == 2)
+                    or (isinstance(item, dict) and "input" in item and "output" in item)
+                    for item in parsed
+                )
+            ):
+                examples = [_pair_to_io(p) for p in parsed]
+            else:
+                examples = [_pair_to_io(parsed)]
+
+        return ProblemSpec(
+            problem_id="cli_spec",
+            tier=0,
+            task_name="cli_spec",
+            io_examples=tuple(examples),
+        )

@@ -155,6 +155,22 @@ class QuintessaSystemOne(nn.Module):
             )
 
         actions = state.get_legal_actions() if legal_actions is None else legal_actions
+        if hasattr(state, "to_tensors_with_paths") and not hasattr(state, "tree"):
+            token_ids, depths, parent_indices, path_to_pos = state.to_tensors_with_paths(
+                max_seq_len=self.config.max_seq_len
+            )
+            seq_len = len(token_ids)
+            if seq_len > self.config.max_seq_len:
+                raise ValueError(
+                    f"Encoded state length {seq_len} exceeds max_seq_len {self.config.max_seq_len}"
+                )
+            filtered_actions = [
+                (ast_path, rule_id)
+                for ast_path, rule_id in actions
+                if 0 <= int(rule_id) < self.config.num_rules
+            ]
+            return token_ids, depths, parent_indices, path_to_pos, filtered_actions
+
         token_ids, depths, parent_indices = state.to_tensors(
             max_seq_len=self.config.max_seq_len
         )

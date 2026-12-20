@@ -186,11 +186,19 @@ class LocalSolver:
     def _batch_predict(self, states: list[Any]):
         return self.model.predict_states_batch(states, amp_dtype=self.amp)
 
-    def solve(self, io_examples: IOExamples) -> SolveReport:
-        total = len(io_examples)
+    def solve(self, spec_or_io: Any) -> SolveReport:
+        if isinstance(spec_or_io, str):
+            spec = self.cartridge.parse_spec(spec_or_io)
+            total = len(spec.io_examples)
+        elif hasattr(spec_or_io, "io_examples"):
+            spec = spec_or_io
+            total = len(spec.io_examples)
+        else:
+            spec = spec_or_io
+            total = len(spec_or_io)
         t0 = time.perf_counter()
         try:
-            root = self.cartridge.initial_state(io_examples)
+            root = self.cartridge.initial_state(spec)
             if hasattr(root, "max_steps") and getattr(root, "max_steps") != self.search_cfg.max_steps:
                 root = replace(root, max_steps=self.search_cfg.max_steps)
             searcher = MCTS(
@@ -215,9 +223,9 @@ class LocalSolver:
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         if res.solved and res.final_state is not None:
-            v = self.cartridge.verify(res.final_state, io_examples)
+            v = self.cartridge.verify(res.final_state, spec)
             rendered = self.cartridge.render(res.final_state)
-            if not self.raw_names:
+            if not self.raw_names and self.cartridge.manifest.name == "python_core":
                 rendered = apply_heuristic_renames(rendered)
             return SolveReport(
                 solved=v.solved,
@@ -247,14 +255,16 @@ def format_report(report: SolveReport) -> str:
 
 
 def run_repl(
-    solve_fn: Callable[[IOExamples], SolveReport],
+    solve_fn: Callable[[Any], SolveReport],
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
     banner: str | None = None,
     swap_fn: Callable[[str, str | None], tuple[str, float]] | None = None,
+    parse_fn: Callable[[str], Any] | None = None,
 ) -> None:
     header = banner if banner is not None else "Quintessa interactive solver."
     output_fn(f"{header}\n{REPL_HELP}")
+    active_parse = parse_fn if parse_fn is not None else parse_io_string
     while True:
         try:
             line = input_fn("io> ").strip()
@@ -285,7 +295,7 @@ def run_repl(
                 output_fn(f"[Error] Failed to swap cartridge: {exc}")
             continue
         try:
-            examples = parse_io_string(line)
+            examples = active_parse(line)
         except ValueError as exc:
             output_fn(f"[Error] {exc}")
             continue
@@ -347,16 +357,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.io and args.json_io:
         print("[Error] Use only one of --io or --json-io", file=sys.stderr)
         return 2
-    examples: IOExamples | None = None
-    try:
-        if args.io:
-            examples = parse_io_string(args.io)
-        elif args.json_io:
-            examples = parse_io_json(args.json_io)
-    except ValueError as exc:
-        print(f"[Error] {exc}", file=sys.stderr)
-        return 2
-
     solver = LocalSolver(
         config_path=args.config,
         ckpt_path=args.ckpt,
@@ -374,15 +374,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         raw_names=args.raw_names,
         adapter_path=args.adapter,
     )
-    if examples is None:
+    if args.io is None and args.json_io is None:
         run_repl(
             solver.solve,
             banner=f"Quintessa interactive solver.\n{solver.startup_banner()}",
             swap_fn=solver.swap_cartridge,
+            parse_fn=lambda text: solver.cartridge.parse_spec(text),
         )
         return 0
+    raw_spec = args.io if args.io is not None else args.json_io
+    try:
+        parsed_spec = solver.cartridge.parse_spec(raw_spec)
+    except ValueError as exc:
+        print(f"[Error] {exc}", file=sys.stderr)
+        return 2
     print(f"Startup: {solver.startup_banner()}")
-    report = solver.solve(examples)
+    report = solver.solve(parsed_spec)
     print(format_report(report))
     return 0 if report.solved else 1
 
