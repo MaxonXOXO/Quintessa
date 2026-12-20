@@ -1,0 +1,9 @@
+{
+  "name": "python_core",
+  "version": "3.5.0",
+  "description": "Top-down Python AST synthesis over integer and list I/O examples (Quintessa v3.5 compatible).",
+  "vocab_size": 72,
+  "num_rules": 28,
+  "max_seq_len": 384,
+  "default_adapter_path": "checkpoints/v35_best.pt"
+}

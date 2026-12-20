@@ -1,9 +1,8 @@
-"""Local interactive CLI: synthesize verified Python from I/O examples with Quintessa v3.5."""
+"""Local interactive CLI: synthesize verified Python from I/O examples with Quintessa."""
 
 from __future__ import annotations
 
 import argparse
-import ast
 from dataclasses import dataclass, replace
 import json
 from pathlib import Path
@@ -17,8 +16,9 @@ if str(_REPO_ROOT) not in sys.path:
 
 import torch
 
-from env_code.state import CodeSynthesisState
-from env_code.verifier import verify_program
+from cartridges.base import Cartridge
+from cartridges.naming import apply_heuristic_renames
+from cartridges.registry import get_manifest, list_cartridges, load_cartridge
 from model.heads import QuintessaSystemOne
 from model.transformer import ModelConfig
 from scripts.checkpoint import load_checkpoint
@@ -100,7 +100,13 @@ class LocalSolver:
         rollout_temp: float = 0.0,
         add_dirichlet_noise: bool = False,
         seed: int = 0,
+        cartridge: str | Cartridge = "python_core",
+        raw_names: bool = False,
     ) -> None:
+        self.cartridge: Cartridge = (
+            load_cartridge(cartridge) if isinstance(cartridge, str) else cartridge
+        )
+        self.raw_names = bool(raw_names)
         self.model_cfg = ModelConfig.from_yaml(config_path)
         base = SearchConfig.from_yaml(config_path)
         self.search_cfg = replace(
@@ -121,6 +127,7 @@ class LocalSolver:
     def startup_banner(self) -> str:
         amp_name = "none" if self.amp is None else str(self.amp).replace("torch.", "")
         return (
+            f"cartridge={self.cartridge.manifest.name} "
             f"device={self.device} amp_dtype={amp_name} "
             f"simulations={self.search_cfg.num_simulations} "
             f"c_puct={self.search_cfg.c_puct:g} prior_temp={self.prior_temp:g} "
@@ -136,9 +143,9 @@ class LocalSolver:
         total = len(io_examples)
         t0 = time.perf_counter()
         try:
-            root = CodeSynthesisState.from_io(
-                io_examples, max_steps=self.search_cfg.max_steps
-            )
+            root = self.cartridge.initial_state(io_examples)
+            if hasattr(root, "max_steps") and getattr(root, "max_steps") != self.search_cfg.max_steps:
+                root = replace(root, max_steps=self.search_cfg.max_steps)
             searcher = MCTS(
                 evaluator=self.model.predict_state,
                 config=self.search_cfg,
@@ -161,10 +168,13 @@ class LocalSolver:
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         if res.solved and res.final_state is not None:
-            v = verify_program(res.final_state.tree, io_examples)
+            v = self.cartridge.verify(res.final_state, io_examples)
+            rendered = self.cartridge.render(res.final_state)
+            if not self.raw_names:
+                rendered = apply_heuristic_renames(rendered)
             return SolveReport(
-                solved=v.is_solved,
-                code=ast.unparse(res.final_state.tree),
+                solved=v.solved,
+                code=rendered,
                 passed=v.passed,
                 total=v.total,
                 simulations=res.simulations_run,
@@ -219,9 +229,25 @@ def run_repl(
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Interactive local Quintessa v3.5 solver")
+    p = argparse.ArgumentParser(description="Interactive local Quintessa solver")
     p.add_argument("--config", type=Path, default=Path("configs/v3_synthesis.yaml"))
     p.add_argument("--ckpt", type=Path, default=Path("checkpoints/v35_best.pt"))
+    p.add_argument(
+        "--cartridge",
+        type=str,
+        default="python_core",
+        help="Domain cartridge name to load (default: python_core)",
+    )
+    p.add_argument(
+        "--list-cartridges",
+        action="store_true",
+        help="List discovered domain cartridges and exit",
+    )
+    p.add_argument(
+        "--raw-names",
+        action="store_true",
+        help="Display raw canonical VAR_0/VAR_1 identifiers without heuristic renaming",
+    )
     p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     p.add_argument("--amp-dtype", choices=("auto", "bf16", "fp16", "none"), default="auto")
     p.add_argument("--io", type=str, default=None, help='e.g. "[[1,2,3], 6]; [[-2,0,4], 2]"')
@@ -243,6 +269,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.list_cartridges:
+        for name in list_cartridges():
+            m = get_manifest(name)
+            print(f"{m.name} v{m.version} (vocab={m.vocab_size}, rules={m.num_rules}): {m.description}")
+        return 0
     if args.io and args.json_io:
         print("[Error] Use only one of --io or --json-io", file=sys.stderr)
         return 2
@@ -269,6 +300,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         rollout_temp=args.rollout_temp,
         add_dirichlet_noise=args.add_dirichlet_noise,
         seed=args.seed,
+        cartridge=args.cartridge,
+        raw_names=args.raw_names,
     )
     if examples is None:
         run_repl(

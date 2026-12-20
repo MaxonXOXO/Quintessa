@@ -132,16 +132,33 @@ class ProceduralCodeGenerator:
     def __init__(self, seed: int = 42) -> None:
         self._rng = random.Random(seed)
 
-    def _sample_probe_inputs(self) -> list[list[int]]:
+    def _sample_probe_inputs(self, randomize_io: bool = True) -> list[list[int]]:
         probes: list[list[int]] = []
-        for idx in range(5):
-            length = self._rng.randint(3, 6)
+        if not randomize_io:
+            for idx in range(5):
+                length = self._rng.randint(3, 6)
+                xs = [self._rng.randint(-5, 5) for _ in range(length)]
+                if idx == 0:
+                    xs[0] = self._rng.randint(-5, -1)
+                    xs[1] = 0
+                    xs[2] = self._rng.randint(1, 5)
+                probes.append(xs)
+            return probes
+
+        num_pairs = self._rng.randint(2, 6)
+        include_empty = self._rng.random() < 0.4
+        non_empty_count = num_pairs - (1 if include_empty else 0)
+        for idx in range(non_empty_count):
+            length = self._rng.randint(3, 6) if idx == 0 else self._rng.randint(1, 6)
             xs = [self._rng.randint(-5, 5) for _ in range(length)]
             if idx == 0:
                 xs[0] = self._rng.randint(-5, -1)
                 xs[1] = 0
                 xs[2] = self._rng.randint(1, 5)
             probes.append(xs)
+        if include_empty:
+            probes.append([])
+        self._rng.shuffle(probes)
         return probes
 
     def _weighted_choice(
@@ -305,6 +322,7 @@ class ProceduralCodeGenerator:
         count: int,
         exclude_tasks: set[str] | None = None,
         max_attempts: int | None = None,
+        randomize_io: bool = True,
     ) -> list[CodeSynthesisProblem]:
         """Procedurally synthesize `count` unique, verified, non-excluded problems."""
         if count <= 0:
@@ -328,7 +346,7 @@ class ProceduralCodeGenerator:
                 continue
             final_ast, actions = sampled
 
-            probes = self._sample_probe_inputs()
+            probes = self._sample_probe_inputs(randomize_io=randomize_io)
             outputs, code_str, err = evaluate_program(
                 final_ast, [(xs,) for xs in probes], max_exec_steps=5000
             )
