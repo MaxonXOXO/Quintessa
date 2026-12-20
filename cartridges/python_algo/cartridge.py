@@ -82,13 +82,14 @@ class PythonAlgoCartridge(Cartridge):
     def __init__(
         self,
         manifest: CartridgeManifest | None = None,
-        max_steps: int = 32,
+        max_steps: int = 36,
         max_depth: int = 16,
         max_exec_steps: int = 10000,
     ) -> None:
         self._manifest = (
             manifest if manifest is not None else CartridgeManifest.from_json(_MANIFEST_PATH)
         )
+        self.max_steps = int(max_steps)
         self._max_steps = int(max_steps)
         self._max_depth = int(max_depth)
         self._max_exec_steps = int(max_exec_steps)

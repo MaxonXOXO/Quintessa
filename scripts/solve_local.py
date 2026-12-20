@@ -232,11 +232,18 @@ class LocalSolver:
         t0 = time.perf_counter()
         try:
             root = self.cartridge.initial_state(spec)
-            if hasattr(root, "max_steps") and getattr(root, "max_steps") != self.search_cfg.max_steps:
-                root = replace(root, max_steps=self.search_cfg.max_steps)
+            cart_max_steps = int(getattr(self.cartridge, "max_steps", 0) or 0)
+            effective_max_steps = max(self.search_cfg.max_steps, cart_max_steps)
+            if hasattr(root, "max_steps") and getattr(root, "max_steps") != effective_max_steps:
+                root = replace(root, max_steps=effective_max_steps)
+            active_search_cfg = (
+                replace(self.search_cfg, max_steps=effective_max_steps)
+                if effective_max_steps != self.search_cfg.max_steps
+                else self.search_cfg
+            )
             searcher = MCTS(
                 evaluator=self.model.predict_state,
-                config=self.search_cfg,
+                config=active_search_cfg,
                 seed=self.seed,
                 prior_temp=self.prior_temp,
                 min_prior_prob=self.min_prior_prob,

@@ -155,7 +155,7 @@ class QuintessaSystemOne(nn.Module):
             )
 
         actions = state.get_legal_actions() if legal_actions is None else legal_actions
-        if hasattr(state, "to_tensors_with_paths") and not hasattr(state, "tree"):
+        if hasattr(state, "to_tensors_with_paths"):
             token_ids, depths, parent_indices, path_to_pos = state.to_tensors_with_paths(
                 max_seq_len=self.config.max_seq_len
             )

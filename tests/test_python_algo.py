@@ -225,3 +225,79 @@ def test_naming_heuristics_for_dict_and_nested_loops() -> None:
     renamed_nested = apply_heuristic_renames(nested_code)
     assert "for i in range" in renamed_nested
     assert "for j in range" in renamed_nested
+
+
+def test_return_masked_directly_inside_for_but_allowed_in_if_and_top_level() -> None:
+    return_rules = {
+        AlgoRuleID.STMT_RETURN_EXPR,
+        AlgoRuleID.STMT_RETURN_TRUE,
+        AlgoRuleID.STMT_RETURN_FALSE,
+        AlgoRuleID.STMT_RETURN_EMPTY_LIST,
+        AlgoRuleID.STMT_RETURN_EMPTY_DICT,
+        AlgoRuleID.STMT_RETURN_NEG1,
+    }
+    # 1. Top-level FunctionDef: all returns legal
+    st = AlgoSynthesisState.from_io([(([1, 2],), 1)], arg_types=("list[int]",), return_type="int")
+    top_rules = {r for _, r in st.get_legal_actions()}
+    assert return_rules.issubset(top_rules)
+
+    # 2. Directly inside For body: all returns masked out
+    root_path = st.get_legal_actions()[0][0]
+    st_for = st.apply_action((root_path, AlgoRuleID.STMT_FOR_VAR5_ELEM))
+    for_rules = {r for _, r in st_for.get_legal_actions()}
+    assert return_rules.isdisjoint(for_rules), f"Found return rules inside For: {return_rules & for_rules}"
+
+    # 3. Inside For -> If guard: all returns legal again (for early returns)
+    for_hole = st_for.get_legal_actions()[0][0]
+    st_if = st_for.apply_action((for_hole, AlgoRuleID.STMT_IF_GUARD))
+    st_if = st_if.apply_action((st_if.get_legal_actions()[0][0], AlgoRuleID.BOOL_CMP_GT))
+    st_if = st_if.apply_action((st_if.get_legal_actions()[0][0], AlgoRuleID.EXPR_VAR_5))
+    st_if = st_if.apply_action((st_if.get_legal_actions()[0][0], AlgoRuleID.EXPR_INT_0))
+    if_body_rules = {r for _, r in st_if.get_legal_actions()}
+    assert return_rules.issubset(if_body_rules)
+
+
+def test_loop_hole_vs_top_level_hole_encoding_distinct() -> None:
+    st_top = AlgoSynthesisState.from_io([(([1, 2],), 1)], arg_types=("list[int]",), return_type="int")
+    top_hole_path = st_top.get_legal_actions()[0][0]
+    _, top_depths, top_parents, top_map = st_top.to_tensors_with_paths()
+    top_pos = top_map[top_hole_path]
+
+    st_for = st_top.apply_action((top_hole_path, AlgoRuleID.STMT_FOR_VAR5_ELEM))
+    for_hole_path = st_for.get_legal_actions()[0][0]
+    _, for_depths, for_parents, for_map = st_for.to_tensors_with_paths()
+    for_pos = for_map[for_hole_path]
+
+    assert for_depths[for_pos] > top_depths[top_pos]
+    assert for_parents[for_pos] != top_parents[top_pos]
+
+
+def test_local_solver_honors_python_algo_max_steps() -> None:
+    cart = load_cartridge("python_algo")
+    assert getattr(cart, "max_steps", 0) >= 36
+
+
+def test_model_encode_state_uses_algo_path_to_pos() -> None:
+    from model.heads import QuintessaSystemOne
+    from model.transformer import ModelConfig
+
+    cfg = ModelConfig(
+        vocab_size=len(ALGO_VOCAB),
+        num_rules=len(AlgoRuleID),
+        d_model=32,
+        n_heads=2,
+        n_layers=1,
+        d_ff=64,
+        max_seq_len=384,
+        max_depth=16,
+        dropout=0.0,
+    )
+    model = QuintessaSystemOne(cfg)
+    st = AlgoSynthesisState.from_io(
+        [(([1, 2, 3], 2), 1)],
+        arg_types=("list[int]", "int"),
+        return_type="int",
+    )
+    _, _, _, expected_map = st.to_tensors_with_paths(max_seq_len=384)
+    _, _, _, actual_map, _ = model._encode_state_for_inference(st)
+    assert actual_map == expected_map

@@ -85,16 +85,51 @@ def build_adapter_dataset(
     seed: int = 42,
     tiers: Sequence[int] = (1, 2, 3),
     value_discount: float = 0.92,
+    exclude_tasks: set[str] | None = None,
 ) -> list[AdapterStepExample]:
     """Generate supervised (state, action, value) examples via cartridge.generate_problem."""
     rng = random.Random(seed)
     examples: list[AdapterStepExample] = []
     num_rules = cartridge.manifest.num_rules
+    excluded = {t.strip() for t in (exclude_tasks or set()) if t.strip()}
+
+    algo_gen = None
+    proc_algo_gen = None
+    allowed_algo_tasks: dict[int, list[str]] = {}
+    if cartridge.manifest.name == "python_algo" and excluded:
+        from cartridges.python_algo.generator import (
+            AlgoProblemGenerator,
+            ProceduralAlgoGenerator,
+        )
+
+        algo_gen = AlgoProblemGenerator(seed=seed, randomize_io=True)
+        proc_algo_gen = ProceduralAlgoGenerator(seed=seed + 1, randomize_io=True)
+        for t in tiers:
+            allowed_algo_tasks[int(t)] = [
+                name for name in algo_gen.list_tasks(tier=int(t)) if name not in excluded
+            ]
 
     for idx in range(num_problems):
         tier = int(tiers[idx % len(tiers)])
-        spec = cartridge.generate_problem(rng, tier=tier)
-        if not spec.reference_actions:
+        spec = None
+        if algo_gen is not None and proc_algo_gen is not None:
+            tier_allowed = allowed_algo_tasks.get(tier, [])
+            if tier_allowed and rng.random() < 0.6:
+                spec = algo_gen.generate_problem(task_name=rng.choice(tier_allowed), rng=rng)
+            else:
+                cands = proc_algo_gen.generate(count=1, exclude_tasks=excluded, max_attempts=250)
+                if cands:
+                    spec = cands[0]
+                elif tier_allowed:
+                    spec = algo_gen.generate_problem(task_name=rng.choice(tier_allowed), rng=rng)
+        else:
+            for _ in range(10):
+                cand = cartridge.generate_problem(rng, tier=tier)
+                if not excluded or cand.task_name not in excluded:
+                    spec = cand
+                    break
+
+        if spec is None or not spec.reference_actions:
             continue
 
         state = cartridge.initial_state(spec)
@@ -216,6 +251,7 @@ def train_adapter(
     device_str: str = "auto",
     amp_dtype_str: str = "auto",
     seed: int = 42,
+    exclude_tasks: set[str] | None = None,
 ) -> dict[str, Any]:
     """Train and save a CartridgeAdapter on a frozen QuintessaSystemOne backbone."""
     torch.manual_seed(seed)
@@ -265,6 +301,7 @@ def train_adapter(
         num_problems=num_problems,
         max_seq_len=model_cfg.max_seq_len,
         seed=seed,
+        exclude_tasks=exclude_tasks,
     )
     if not examples:
         raise RuntimeError(
@@ -386,6 +423,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     p.add_argument("--amp-dtype", choices=("auto", "bf16", "fp16", "none"), default="auto")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--exclude-tasks",
+        type=str,
+        default="",
+        help="Comma-separated benchmark task names to exclude for OOD evaluation",
+    )
     return p.parse_args(argv)
 
 
@@ -396,6 +439,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.out_adapter is not None
         else Path("checkpoints/adapters") / f"{args.cartridge}.pt"
     )
+    excluded = {t.strip() for t in args.exclude_tasks.split(",") if t.strip()}
     train_adapter(
         config_path=args.config,
         cartridge_name=args.cartridge,
@@ -414,6 +458,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         device_str=args.device,
         amp_dtype_str=args.amp_dtype,
         seed=args.seed,
+        exclude_tasks=excluded or None,
     )
     return 0
 

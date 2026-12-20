@@ -546,6 +546,14 @@ def _analyze_scope(tree: ast.AST, hole_path: tuple[int, ...]) -> dict[str, objec
             elif node.target.id == "VAR_6":
                 in_var6_loop = True
 
+    direct_parent_is_for = False
+    if len(hole_path) >= 2:
+        parent_expr = resolve_ast_node(tree, hole_path[:-1])
+        if isinstance(parent_expr, ast.Expr):
+            block_owner = resolve_ast_node(tree, hole_path[:-2])
+            if isinstance(block_owner, ast.For):
+                direct_parent_is_for = True
+
     var3_kind: str | None = None
     var4_init = False
     for node in ast.walk(tree):
@@ -565,6 +573,7 @@ def _analyze_scope(tree: ast.AST, hole_path: tuple[int, ...]) -> dict[str, objec
         "in_var5_loop": in_var5_loop,
         "in_var6_loop": in_var6_loop,
         "in_any_loop": in_var5_loop or in_var6_loop,
+        "direct_parent_is_for": direct_parent_is_for,
         "var3_kind": var3_kind,
         "var4_init": var4_init,
     }
@@ -595,6 +604,7 @@ def get_legal_algo_actions(
     in_v5 = bool(scope["in_var5_loop"])
     in_v6 = bool(scope["in_var6_loop"])
     in_loop = bool(scope["in_any_loop"])
+    direct_parent_is_for = bool(scope["direct_parent_is_for"])
     v3_kind = scope["var3_kind"]
     v4_init = bool(scope["var4_init"])
 
@@ -602,6 +612,18 @@ def get_legal_algo_actions(
     allowed: list[tuple[tuple[int, ...], AlgoRuleID]] = []
 
     for rid in raw_rules:
+        # Disallow unconditional return directly inside a `for` loop body
+        # (early returns remain legal inside `if`/`else` guards within loops).
+        if direct_parent_is_for and rid in (
+            AlgoRuleID.STMT_RETURN_EXPR,
+            AlgoRuleID.STMT_RETURN_TRUE,
+            AlgoRuleID.STMT_RETURN_FALSE,
+            AlgoRuleID.STMT_RETURN_EMPTY_LIST,
+            AlgoRuleID.STMT_RETURN_EMPTY_DICT,
+            AlgoRuleID.STMT_RETURN_NEG1,
+        ):
+            continue
+
         # Arity masking
         if arity < 2 and rid in (
             AlgoRuleID.EXPR_VAR_1,
