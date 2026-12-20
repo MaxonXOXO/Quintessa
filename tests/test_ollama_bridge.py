@@ -35,6 +35,24 @@ class _FakeSolver:
         self.solves.append((self.active, raw_io))
         if self.active == "intel_8080":
             return SolveReport(True, "ADD B\nHLT\n; 11 T-states", 2, 2, 18, 42.0)
+        if self.active == "python_algo":
+            if "dict" in raw_io:
+                return SolveReport(
+                    True,
+                    "def solve(VAR_0):\n    VAR_3 = {}\n    for VAR_5 in VAR_0:\n        VAR_3[VAR_5] = VAR_3.get(VAR_5, 0) + 1\n    return VAR_3",
+                    2,
+                    2,
+                    6,
+                    18.0,
+                )
+            return SolveReport(
+                True,
+                "def solve(VAR_0, VAR_1):\n    for VAR_5 in range(len(VAR_0)):\n        for VAR_6 in range(VAR_5 + 1, len(VAR_0)):\n            if VAR_0[VAR_5] + VAR_0[VAR_6] == VAR_1:\n                return [VAR_5, VAR_6]\n    return []",
+                2,
+                2,
+                13,
+                45.0,
+            )
         return SolveReport(
             True,
             "def solve(VAR_0):\n    results = []\n    for item in VAR_0:\n        if item % 2 == 0:\n            results.append(item)\n    return results",
@@ -226,3 +244,95 @@ def test_bridge_arg_name_fallback_defaults_to_nums() -> None:
     assert res.report is not None and res.report.solved is True
     assert "def filter_even_numbers(nums):" in (res.report.code or "")
     assert "VAR_0" not in (res.report.code or "")
+
+
+def test_bridge_routes_python_algo_multi_arg_and_dict_tasks() -> None:
+    solver = _FakeSolver()
+    responses = iter(
+        [
+            # 1. two_sum with omitted arg_names -> deterministic fallback (nums, target)
+            json.dumps(
+                {
+                    "cartridge": "python_algo",
+                    "arg_types": ["list[int]", "int"],
+                    "return_type": "list[int]",
+                    "fn_name": "two_sum",
+                    "io_spec": [[[[2, 7, 11, 15], 9], [0, 1]], [[[1, 2, 3], 10], []]],
+                }
+            ),
+            "Verified two_sum.",
+            # 2. count_frequencies with explicit arg_names
+            json.dumps(
+                {
+                    "cartridge": "python_algo",
+                    "arg_types": ["list[int]"],
+                    "return_type": "dict[int, int]",
+                    "fn_name": "count_frequencies",
+                    "arg_names": ["values"],
+                    "io_spec": [[[1, 2, 1], {"1": 2, "2": 1}], [[], {}]],
+                }
+            ),
+            "Verified count_frequencies.",
+        ]
+    )
+    bridge = OllamaBridge(
+        solver=solver,  # type: ignore[arg-type]
+        chat_fn=lambda _msgs: next(responses),
+        output_fn=lambda _s: None,
+    )
+
+    res_ts = bridge.run_prompt("Find two indices summing to target.")
+    assert res_ts.report is not None and res_ts.report.solved is True
+    assert "def two_sum(nums, target):" in (res_ts.report.code or "")
+    assert "for i in range" in (res_ts.report.code or "")
+    assert "for j in range" in (res_ts.report.code or "")
+
+    res_cf = bridge.run_prompt("Count element frequencies in a list.")
+    assert res_cf.report is not None and res_cf.report.solved is True
+    assert "def count_frequencies(values):" in (res_cf.report.code or "")
+    assert "counts" in (res_cf.report.code or "")
+    assert solver.swaps == ["python_algo", "python_algo"]
+
+
+def test_bridge_three_way_hot_swap_sequence() -> None:
+    solver = _FakeSolver()
+    responses = iter(
+        [
+            json.dumps(
+                {
+                    "cartridge": "python_core",
+                    "io_spec": [[[1, 2, 3, 4], [2, 4]], [[], []]],
+                    "fn_name": "filter_even",
+                    "arg_name": "nums",
+                }
+            ),
+            "Core OK.",
+            json.dumps(
+                {
+                    "cartridge": "python_algo",
+                    "arg_types": ["list[int]", "int"],
+                    "return_type": "list[int]",
+                    "fn_name": "two_sum",
+                    "arg_names": ["nums", "target"],
+                    "io_spec": [[[[2, 7], 9], [0, 1]], [[[1, 2], 9], []]],
+                }
+            ),
+            "Algo OK.",
+            json.dumps(
+                {
+                    "cartridge": "intel_8080",
+                    "io_spec": [[{"A": 5, "B": 3}, {"A": 8}]],
+                }
+            ),
+            "8080 OK.",
+        ]
+    )
+    bridge = OllamaBridge(
+        solver=solver,  # type: ignore[arg-type]
+        chat_fn=lambda _msgs: next(responses),
+        output_fn=lambda _s: None,
+    )
+    bridge.run_prompt("filter evens")
+    bridge.run_prompt("two sum")
+    bridge.run_prompt("8080 add B to A")
+    assert solver.swaps == ["python_core", "python_algo", "intel_8080"]

@@ -43,6 +43,9 @@ class ExtractedSpec:
     io_spec: list[Any]
     fn_name: str | None = None
     arg_name: str | None = None
+    arg_names: tuple[str, ...] = ()
+    arg_types: tuple[str, ...] = ()
+    return_type: str | None = None
     reason: str | None = None
     raw_response: str = ""
 
@@ -74,17 +77,32 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
     lines.extend(
         [
             "",
-            "Respond with ONLY a single JSON object matching one of these two schemas:",
-            '1) Supported task: {"cartridge": "<name>", "io_spec": [...], "fn_name": "<optional>", "arg_name": "<optional>"}',
-            '2) Out-of-scope task: {"cartridge": "none", "reason": "<short reason>"}',
+            "Routing rules:",
+            "- python_core: simple single-list[int] -> int or list[int] tasks (e.g., filter evens, sum positives, square elements).",
+            "- python_algo: multi-argument tasks (list[int], int or list[int], list[int]), boolean predicates",
+            "  (is_sorted, contains_duplicate, has_pair_with_sum), dict/frequency tasks (count_frequencies),",
+            "  or nested-loop / two-pointer tasks (two_sum, remove_duplicates, dot_product, merge_alternating, second_largest).",
+            "- intel_8080: Intel 8080 8-bit register/flag assembly tasks.",
+            "",
+            "Respond with ONLY a single JSON object matching one of these schemas:",
+            '1) python_core: {"cartridge": "python_core", "io_spec": [...], "fn_name": "<snake_case>", "arg_name": "nums"}',
+            '2) python_algo: {"cartridge": "python_algo", "arg_types": ["list[int]", "int"], "return_type": "list[int]", "io_spec": [...], "fn_name": "<snake_case>", "arg_names": ["nums", "target"]}',
+            '3) intel_8080:  {"cartridge": "intel_8080", "io_spec": [...]}',
+            '4) Out-of-scope: {"cartridge": "none", "reason": "<short reason>"}',
             "",
             "Strict spec-hygiene rules:",
             "- For python_core tasks, always provide a clean PEP-8 `arg_name` (e.g., `nums`, `items`, `values`)",
             "  rather than null, and a descriptive snake_case `fn_name`.",
-            "- For list-returning python_core tasks, always include 4-5 diverse examples including [[], []],",
+            "- For python_algo tasks, always provide `arg_names` (list of PEP-8 names matching arity), `arg_types`,",
+            "  and `return_type`. Multi-arg io_spec entries are [[arg0, arg1], expected_output] or [arg0, arg1, expected_output].",
+            "- For list-returning python_core / python_algo tasks, always include 4-5 diverse examples including [[], []],",
             "  and never put the min/max at index 0 in every example.",
             "- For python_core io_spec, each element is [input_list, expected_output], e.g.:",
             "  [[[1, 2, 3, 4], [2, 4]], [[-3, -2, 0, 5], [-2, 0]], [[-1, 3], []], [[], []]]",
+            "- For python_algo multi-arg io_spec example (two_sum):",
+            '  {"cartridge": "python_algo", "arg_types": ["list[int]", "int"], "return_type": "list[int]", "fn_name": "two_sum", "arg_names": ["nums", "target"], "io_spec": [[[[2, 7, 11, 15], 9], [0, 1]], [[[1, 2, 3], 10], []]]}',
+            "- For python_algo dict io_spec example (count_frequencies):",
+            '  {"cartridge": "python_algo", "arg_types": ["list[int]"], "return_type": "dict[int, int]", "fn_name": "count_frequencies", "arg_names": ["nums"], "io_spec": [[[1, 2, 1], {"1": 2, "2": 1}], [[], {}]]}',
             "- For intel_8080, provide 3-4 register I/O pairs using 8-bit unsigned values (0..255), e.g.:",
             '  [[{"A": 5, "B": 3}, {"A": 8}], [{"A": 10, "B": 2}, {"A": 12}], [{"A": 250, "B": 10}, {"A": 4}]]',
             "- If the request is outside the supported cartridges (e.g., SQL, HTML, English essay, floats, strings),",
@@ -237,27 +255,102 @@ def parse_extracted_spec(raw_text: str, valid_cartridges: Sequence[str]) -> Extr
         )
 
     io_spec = obj.get("io_spec")
+    if io_spec is None:
+        io_spec = obj.get("io_examples")
     if not isinstance(io_spec, list) or not io_spec:
         raise ValueError("'io_spec' must be a non-empty list of I/O pairs")
 
     fn_name = obj.get("fn_name")
     arg_name = obj.get("arg_name")
+    raw_arg_names = obj.get("arg_names")
+    arg_names: tuple[str, ...] = ()
+    if isinstance(raw_arg_names, list):
+        arg_names = tuple(str(n).strip() for n in raw_arg_names if isinstance(n, str))
+    elif isinstance(arg_name, str) and arg_name.strip():
+        arg_names = (arg_name.strip(),)
+
+    raw_arg_types = obj.get("arg_types")
+    arg_types: tuple[str, ...] = ()
+    if isinstance(raw_arg_types, list):
+        arg_types = tuple(str(t).strip() for t in raw_arg_types if isinstance(t, str) and t.strip())
+
+    raw_ret = obj.get("return_type")
+    return_type = str(raw_ret).strip() if isinstance(raw_ret, str) and raw_ret.strip() else None
+
     return ExtractedSpec(
         cartridge=cart,
         io_spec=io_spec,
         fn_name=str(fn_name).strip() if isinstance(fn_name, str) and fn_name.strip() else None,
         arg_name=str(arg_name).strip() if isinstance(arg_name, str) and arg_name.strip() else None,
+        arg_names=arg_names,
+        arg_types=arg_types,
+        return_type=return_type,
         raw_response=raw_text,
     )
 
 
-def _apply_requested_names(code_str: str, fn_name: str | None, arg_name: str | None) -> str:
-    """Deterministically map solve/VAR_0 to user-requested names when safe."""
+def _infer_algo_arity(spec: ExtractedSpec) -> int:
+    if spec.arg_types:
+        return len(spec.arg_types)
+    if spec.arg_names:
+        return len(spec.arg_names)
+    if spec.io_spec:
+        first = spec.io_spec[0]
+        if isinstance(first, list) and len(first) >= 2:
+            if len(first) > 2:
+                return len(first) - 1
+            if isinstance(first[0], list) and first[0] and isinstance(first[0][0], (list, dict)):
+                return len(first[0])
+    return 1
+
+
+def _default_algo_arg_names(arg_types: Sequence[str], arity: int) -> list[str]:
+    """Deterministic PEP-8 fallback names for VAR_0, VAR_1, VAR_2."""
+    is_two_lists = (
+        len(arg_types) >= 2
+        and "list" in arg_types[0].lower()
+        and "list" in arg_types[1].lower()
+    )
+    defaults = [
+        "a" if is_two_lists else "nums",
+        "other" if (len(arg_types) >= 2 and "list" in arg_types[1].lower()) else "target",
+        "k",
+    ]
+    return [defaults[i] if i < len(defaults) else f"arg_{i}" for i in range(arity)]
+
+
+def _resolve_algo_arg_names(spec: ExtractedSpec) -> list[str]:
+    arity = _infer_algo_arity(spec)
+    defaults = _default_algo_arg_names(spec.arg_types, arity)
+    resolved: list[str] = []
+    for i in range(arity):
+        candidate = spec.arg_names[i] if i < len(spec.arg_names) else ""
+        if candidate and candidate.isidentifier() and candidate not in resolved:
+            resolved.append(candidate)
+        else:
+            fallback = defaults[i]
+            if fallback in resolved:
+                fallback = f"{fallback}_{i}"
+            resolved.append(fallback)
+    return resolved
+
+
+def _apply_requested_names(
+    code_str: str,
+    fn_name: str | None,
+    arg_name: str | None = None,
+    arg_names: Sequence[str] = (),
+) -> str:
+    """Deterministically map solve/VAR_0..VAR_k to user-requested names when safe."""
     mapping: dict[str, str] = {}
     if fn_name and fn_name.isidentifier():
         mapping[fn_name] = "FUNC_0"
         code_str = code_str.replace("def solve(", "def FUNC_0(", 1)
-    if arg_name and arg_name.isidentifier():
+    if arg_names:
+        for idx, name in enumerate(arg_names):
+            if name and name.isidentifier() and name not in mapping:
+                mapping[name] = f"VAR_{idx}"
+    elif arg_name and arg_name.isidentifier():
         mapping[arg_name] = "VAR_0"
     smap = SymbolMap.from_mapping(mapping) if mapping else None
     try:
@@ -343,17 +436,19 @@ class OllamaBridge:
             )
 
         if self.show_spec:
+            spec_view: dict[str, Any] = {
+                "cartridge": spec.cartridge,
+                "io_spec": spec.io_spec,
+                "fn_name": spec.fn_name,
+            }
+            if spec.cartridge == "python_algo":
+                spec_view["arg_names"] = list(spec.arg_names)
+                spec_view["arg_types"] = list(spec.arg_types)
+                spec_view["return_type"] = spec.return_type
+            else:
+                spec_view["arg_name"] = spec.arg_name
             self.output_fn(
-                "Extracted spec:\n"
-                + json.dumps(
-                    {
-                        "cartridge": spec.cartridge,
-                        "io_spec": spec.io_spec,
-                        "fn_name": spec.fn_name,
-                        "arg_name": spec.arg_name,
-                    },
-                    indent=2,
-                )
+                "Extracted spec:\n" + json.dumps(spec_view, indent=2)
             )
 
         # Pass 2: Hot-Swap + Verified Synthesis
@@ -365,31 +460,51 @@ class OllamaBridge:
             return BridgeResult(spec=spec, report=None, swap_ms=None, narration=msg, error=msg)
 
         self.output_fn(f"Hot-swapped to cartridge={swapped_name} in {swap_ms:.2f} ms")
-        raw_io_json = json.dumps(spec.io_spec)
+        if spec.cartridge == "python_algo" and (spec.arg_types or spec.return_type):
+            raw_io_json = json.dumps(
+                {
+                    "io_examples": spec.io_spec,
+                    "arg_types": list(spec.arg_types),
+                    "return_type": spec.return_type,
+                }
+            )
+        else:
+            raw_io_json = json.dumps(spec.io_spec)
         report = self.solver.solve(raw_io_json)
 
-        if (
-            report.solved
-            and report.code
-            and spec.cartridge == "python_core"
-        ):
-            effective_arg = (
-                spec.arg_name
-                if (spec.arg_name and spec.arg_name.isidentifier())
-                else "nums"
-            )
-            renamed_code = _apply_requested_names(
-                report.code, fn_name=spec.fn_name, arg_name=effective_arg
-            )
-            report = SolveReport(
-                solved=report.solved,
-                code=renamed_code,
-                passed=report.passed,
-                total=report.total,
-                simulations=report.simulations,
-                latency_ms=report.latency_ms,
-                error=report.error,
-            )
+        if report.solved and report.code:
+            if spec.cartridge == "python_core":
+                effective_arg = (
+                    spec.arg_name
+                    if (spec.arg_name and spec.arg_name.isidentifier())
+                    else "nums"
+                )
+                renamed_code = _apply_requested_names(
+                    report.code, fn_name=spec.fn_name, arg_name=effective_arg
+                )
+                report = SolveReport(
+                    solved=report.solved,
+                    code=renamed_code,
+                    passed=report.passed,
+                    total=report.total,
+                    simulations=report.simulations,
+                    latency_ms=report.latency_ms,
+                    error=report.error,
+                )
+            elif spec.cartridge == "python_algo":
+                resolved_args = _resolve_algo_arg_names(spec)
+                renamed_code = _apply_requested_names(
+                    report.code, fn_name=spec.fn_name, arg_names=resolved_args
+                )
+                report = SolveReport(
+                    solved=report.solved,
+                    code=renamed_code,
+                    passed=report.passed,
+                    total=report.total,
+                    simulations=report.simulations,
+                    latency_ms=report.latency_ms,
+                    error=report.error,
+                )
 
         self.output_fn(format_report(report))
 
