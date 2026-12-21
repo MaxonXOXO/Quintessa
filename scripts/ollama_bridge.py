@@ -10,6 +10,7 @@ Pass 3 (Grounded Explain): Gemma 4 narrates ONLY the verified result (2-3 senten
 from __future__ import annotations
 
 import argparse
+import ast
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -108,6 +109,7 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
             '  [[{"A": 5, "B": 3}, {"A": 8}], [{"A": 10, "B": 2}, {"A": 12}], [{"A": 250, "B": 10}, {"A": 4}]]',
             "- If the request is outside the supported cartridges (e.g., SQL, HTML, English essay, floats, strings),",
             '  return {"cartridge": "none", "reason": "..."}.',
+            '- All JSON object keys MUST be double-quoted strings (e.g. {"1": 2}); the verifier automatically converts integer-string keys to int.',
             "- Do NOT write code in Pass 1. Output valid JSON only.",
         ]
     )
@@ -195,43 +197,81 @@ def ollama_chat(
     raise RuntimeError(f"Unexpected Ollama response shape: {body!r}")
 
 
-def extract_json_object(text: str) -> dict[str, Any]:
-    """Recover a JSON object from raw LLM output (handles markdown fences & prose)."""
-    stripped = text.strip()
-    if not stripped:
-        raise ValueError("Empty LLM response")
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+_JSON_LITERAL_RE = re.compile(r'("(?:\\.|[^"\\])*")|\b(true|false|null)\b')
 
-    # 1. Direct parse
+
+def _json_literals_to_python(text: str) -> str:
+    """Replace JSON true/false/null with Python True/False/None outside double-quoted strings."""
+    mapping = {"true": "True", "false": "False", "null": "None"}
+
+    def _repl(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            return match.group(1)
+        return mapping[match.group(2)]
+
+    return _JSON_LITERAL_RE.sub(_repl, text)
+
+
+def _try_resilient_dict_parse(candidate: str) -> dict[str, Any] | None:
+    """Attempt strict JSON, trailing-comma-stripped JSON, then safe ast.literal_eval."""
     try:
-        obj = json.loads(stripped)
+        obj = json.loads(candidate)
         if isinstance(obj, dict):
             return obj
     except json.JSONDecodeError:
         pass
 
+    cleaned = _TRAILING_COMMA_RE.sub(r"\1", candidate)
+    try:
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+
+    try:
+        py_candidate = _json_literals_to_python(cleaned)
+        obj = ast.literal_eval(py_candidate)
+        if isinstance(obj, dict):
+            return obj
+    except (ValueError, SyntaxError, TypeError):
+        pass
+
+    return None
+
+
+def extract_json_object(text: str) -> dict[str, Any]:
+    """Recover a JSON object from raw LLM output (fences, prose, trailing commas, int keys)."""
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError("Empty LLM response")
+
+    # 1. Direct parse (strict + resilient)
+    obj = _try_resilient_dict_parse(stripped)
+    if obj is not None:
+        return obj
+
     # 2. Fenced ```json ... ``` block
     fence_match = _JSON_BLOCK_RE.search(stripped)
     if fence_match:
-        try:
-            obj = json.loads(fence_match.group(1))
-            if isinstance(obj, dict):
-                return obj
-        except json.JSONDecodeError:
-            pass
+        obj = _try_resilient_dict_parse(fence_match.group(1).strip())
+        if obj is not None:
+            return obj
 
     # 3. Balanced brace slice from first '{' to last '}'
     start = stripped.find("{")
     end = stripped.rfind("}")
     if start != -1 and end > start:
         candidate = stripped[start : end + 1]
-        try:
-            obj = json.loads(candidate)
-            if isinstance(obj, dict):
-                return obj
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Malformed JSON object in LLM output: {exc}") from exc
+        obj = _try_resilient_dict_parse(candidate)
+        if obj is not None:
+            return obj
+        raise ValueError(
+            f"Malformed JSON object in LLM output: {candidate[:250]!r}"
+        )
 
-    raise ValueError(f"No JSON object found in LLM output: {stripped[:120]!r}")
+    raise ValueError(f"No JSON object found in LLM output: {stripped[:250]!r}")
 
 
 def parse_extracted_spec(raw_text: str, valid_cartridges: Sequence[str]) -> ExtractedSpec:
@@ -377,6 +417,7 @@ class OllamaBridge:
         self.ollama_url = ollama_url
         self.show_spec = bool(show_spec)
         self.output_fn = output_fn
+        self._custom_chat_fn = chat_fn
         self._chat_fn: ChatFn = (
             chat_fn
             if chat_fn is not None
@@ -389,13 +430,23 @@ class OllamaBridge:
             )
         )
 
+    def _call_chat(self, messages: list[dict[str, str]], json_mode: bool = False) -> str:
+        if self._custom_chat_fn is not None:
+            return self._custom_chat_fn(messages)
+        return ollama_chat(
+            messages,
+            model=self.model,
+            ollama_url=self.ollama_url,
+            json_mode=json_mode,
+        )
+
     def _extract_spec(self, user_prompt: str, available: Sequence[str]) -> ExtractedSpec:
         sys_prompt = build_extraction_system_prompt(available)
         messages = [
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt},
         ]
-        raw = self._chat_fn(messages)
+        raw = self._call_chat(messages, json_mode=True)
         try:
             return parse_extracted_spec(raw, available)
         except ValueError as first_err:
@@ -411,7 +462,7 @@ class OllamaBridge:
                     ),
                 },
             ]
-            raw_retry = self._chat_fn(retry_messages)
+            raw_retry = self._call_chat(retry_messages, json_mode=True)
             return parse_extracted_spec(raw_retry, available)
 
     def run_prompt(self, user_prompt: str) -> BridgeResult:
@@ -515,10 +566,10 @@ class OllamaBridge:
 
         self.output_fn(format_report(report))
 
-        # Pass 3: Grounded Narration
+        # Pass 3: Grounded Narration (plain text, NO json_mode)
         narration_msgs = build_narration_prompt(user_prompt, spec, report, swap_ms)
         try:
-            narration = self._chat_fn(narration_msgs).strip()
+            narration = self._call_chat(narration_msgs, json_mode=False).strip()
         except Exception as exc:
             narration = f"(Narration unavailable: {exc})"
         self.output_fn(f"\nExplanation:\n{narration}")

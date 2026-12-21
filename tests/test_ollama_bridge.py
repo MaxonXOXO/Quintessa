@@ -358,3 +358,78 @@ def test_bridge_handles_invalid_spec_value_error_gracefully() -> None:
     assert res.report is None
     assert res.error is not None and "Invalid spec" in res.error
     assert any("[Error] Invalid spec:" in line for line in outputs)
+
+
+def test_pass1_sets_json_format_and_pass3_does_not() -> None:
+    solver = _FakeSolver()
+    payloads: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, content: str) -> None:
+            self._content = content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps({"message": {"role": "assistant", "content": self._content}}).encode(
+                "utf-8"
+            )
+
+    def _fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        payloads.append(body)
+        if len(payloads) == 1:
+            return _FakeResp(
+                json.dumps(
+                    {
+                        "cartridge": "python_core",
+                        "fn_name": "filter_even",
+                        "arg_name": "nums",
+                        "io_spec": [[[1, 2, 3, 4], [2, 4]], [[], []]],
+                    }
+                )
+            )
+        return _FakeResp("Verified filter_even returns even integers.")
+
+    bridge = OllamaBridge(
+        solver=solver,  # type: ignore[arg-type]
+        chat_fn=None,
+        output_fn=lambda _s: None,
+    )
+    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        res = bridge.run_prompt("Filter even numbers")
+
+    assert res.report is not None and res.report.solved is True
+    assert len(payloads) == 2
+    assert payloads[0].get("format") == "json"
+    assert "format" not in payloads[1]
+
+
+def test_extract_json_object_resilient_fallbacks() -> None:
+    # Trailing commas inside object and array
+    trailing = '{"cartridge": "python_core", "io_spec": [[[1, 2,], [2,]],],}'
+    obj1 = extract_json_object(trailing)
+    assert obj1["cartridge"] == "python_core"
+    assert obj1["io_spec"] == [[[1, 2], [2]]]
+
+    # Unquoted integer dict keys + JSON literals (true/false/null)
+    unquoted = (
+        '{"cartridge": "python_algo", "return_type": "dict[int, int]", '
+        '"io_spec": [[[1, 2, 1], {1: 2, 2: 1,}], [[], {}]], "flag": true, "extra": null}'
+    )
+    obj2 = extract_json_object(unquoted)
+    assert obj2["cartridge"] == "python_algo"
+    assert obj2["io_spec"][0][1] == {1: 2, 2: 1}
+    assert obj2["flag"] is True
+    assert obj2["extra"] is None
+
+    # Double-quoted keys rule present in system prompt
+    assert "MUST be double-quoted strings" in build_extraction_system_prompt(["python_algo"])
+
+    # Malformed snippet appears in ValueError
+    with pytest.raises(ValueError, match="completely_broken_payload"):
+        extract_json_object("completely_broken_payload")
