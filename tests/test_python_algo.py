@@ -301,3 +301,23 @@ def test_model_encode_state_uses_algo_path_to_pos() -> None:
     _, _, _, expected_map = st.to_tensors_with_paths(max_seq_len=384)
     _, _, _, actual_map, _ = model._encode_state_for_inference(st)
     assert actual_map == expected_map
+
+
+def test_python_algo_parse_spec_coerces_json_string_dict_keys() -> None:
+    cart = load_cartridge("python_algo")
+    raw = (
+        '{"io_examples": [[[1, 2, -2, 1], {"1": 2, "2": 1, "-2": 1}], [[], {}]], '
+        '"arg_types": ["list[int]"], "return_type": "dict[int, int]"}'
+    )
+    spec = cart.parse_spec(raw)
+    assert spec.io_examples[0][1] == {1: 2, 2: 1, -2: 1}
+    assert all(type(k) is int for k in spec.io_examples[0][1].keys())
+
+    # Also coerce int-string keys in dict input values
+    raw_in = (
+        '{"io_examples": [[{"3": 10, "-1": 5}, 15]], '
+        '"arg_types": ["dict[int, int]"], "return_type": "int"}'
+    )
+    spec_in = cart.parse_spec(raw_in)
+    assert spec_in.io_examples[0][0][0] == {3: 10, -1: 5}
+    assert all(type(k) is int for k in spec_in.io_examples[0][0][0].keys())

@@ -130,6 +130,18 @@ class Intel8080Cartridge(Cartridge):
             if (
                 isinstance(parsed, list)
                 and parsed
+                and len(parsed) % 2 == 0
+                and all(
+                    isinstance(item, Mapping)
+                    and not ("input" in item and "output" in item)
+                    for item in parsed
+                )
+            ):
+                paired = [[parsed[i], parsed[i + 1]] for i in range(0, len(parsed), 2)]
+                pairs = [_normalize_reg_pair(item) for item in paired]
+            elif (
+                isinstance(parsed, list)
+                and parsed
                 and all(
                     (isinstance(item, list) and len(item) == 2 and isinstance(item[0], Mapping))
                     or (isinstance(item, Mapping) and "input" in item and "output" in item)

@@ -336,3 +336,25 @@ def test_bridge_three_way_hot_swap_sequence() -> None:
     bridge.run_prompt("two sum")
     bridge.run_prompt("8080 add B to A")
     assert solver.swaps == ["python_core", "python_algo", "intel_8080"]
+
+
+def test_bridge_handles_invalid_spec_value_error_gracefully() -> None:
+    class _BadSpecSolver(_FakeSolver):
+        def solve(self, raw_io: str) -> SolveReport:
+            raise ValueError("Expected register dict pair, got garbage")
+
+    outputs: list[str] = []
+    bridge = OllamaBridge(
+        solver=_BadSpecSolver(),  # type: ignore[arg-type]
+        chat_fn=lambda _msgs: json.dumps(
+            {
+                "cartridge": "intel_8080",
+                "io_spec": [[{"A": 5}, {"A": 6}]],
+            }
+        ),
+        output_fn=outputs.append,
+    )
+    res = bridge.run_prompt("Increment A in 8080")
+    assert res.report is None
+    assert res.error is not None and "Invalid spec" in res.error
+    assert any("[Error] Invalid spec:" in line for line in outputs)

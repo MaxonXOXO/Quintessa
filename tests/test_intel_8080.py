@@ -220,3 +220,12 @@ def test_hot_swap_python_core_and_intel_8080_on_same_backbone() -> None:
 
     detach_adapter(backbone)
     assert backbone.config.vocab_size == 72 and backbone.config.num_rules == 28
+
+
+def test_intel_8080_parse_spec_pairs_flat_dict_list() -> None:
+    cart = load_cartridge("intel_8080")
+    flat = '[{"A": 5}, {"A": 251}, {"A": 10}, {"A": 246}]'
+    spec = cart.parse_spec(flat)
+    assert len(spec.io_examples) == 2
+    assert spec.io_examples[0] == (({"A": 5},), {"A": 251})
+    assert spec.io_examples[1] == (({"A": 10},), {"A": 246})

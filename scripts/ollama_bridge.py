@@ -97,6 +97,7 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
             "  and `return_type`. Multi-arg io_spec entries are [[arg0, arg1], expected_output] or [arg0, arg1, expected_output].",
             "- For list-returning python_core / python_algo tasks, always include 4-5 diverse examples including [[], []],",
             "  and never put the min/max at index 0 in every example.",
+            "- Double-check arithmetic on every I/O example (especially negative numbers, wrap-around, and 0-based indices in two_sum).",
             "- For python_core io_spec, each element is [input_list, expected_output], e.g.:",
             "  [[[1, 2, 3, 4], [2, 4]], [[-3, -2, 0, 5], [-2, 0]], [[-1, 3], []], [[], []]]",
             "- For python_algo multi-arg io_spec example (two_sum):",
@@ -405,7 +406,8 @@ class OllamaBridge:
                     "role": "user",
                     "content": (
                         f"Your previous output could not be parsed ({first_err}). "
-                        "Reply with ONLY a valid JSON object following the schema."
+                        "Reply with ONLY a valid JSON object following the schema. "
+                        "Use nested [in_regs, out_regs] pairs for intel_8080 and double-check all arithmetic in io_spec."
                     ),
                 },
             ]
@@ -470,7 +472,12 @@ class OllamaBridge:
             )
         else:
             raw_io_json = json.dumps(spec.io_spec)
-        report = self.solver.solve(raw_io_json)
+        try:
+            report = self.solver.solve(raw_io_json)
+        except (ValueError, KeyError, TypeError) as exc:
+            msg = f"Invalid spec: {exc}"
+            self.output_fn(f"[Error] {msg}")
+            return BridgeResult(spec=spec, report=None, swap_ms=swap_ms, narration=msg, error=msg)
 
         if report.solved and report.code:
             if spec.cartridge == "python_core":
