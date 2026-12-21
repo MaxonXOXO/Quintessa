@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QUINTESSA</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Silkscreen:wght@400;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="window-frame">
+    <!-- Titlebar -->
+    <header class="titlebar">
+      <div class="traffic-lights" aria-hidden="true">
+        <span class="dot dot-red"></span>
+        <span class="dot dot-yellow"></span>
+        <span class="dot dot-green"></span>
+      </div>
+      <div class="titlebar-center">QUINTESSA</div>
+      <div class="window-actions">
+        <button id="btn-new-chat" class="win-icon-btn" type="button" title="New chat" hidden>New</button>
+        <span class="win-glyph" aria-hidden="true">&#8212;</span>
+        <span class="win-glyph" aria-hidden="true">&#9633;</span>
+        <span class="win-glyph" aria-hidden="true">&#10005;</span>
+      </div>
+    </header>
+
+    <!-- Main Stage: switches cleanly from Hero to Chat mode -->
+    <main id="stage" class="stage mode-hero">
+      <!-- HERO / LANDING VIEW -->
+      <section id="hero" class="hero">
+        <div class="mascot-wrap">
+          <img
+            id="mascot-img"
+            class="mascot-img"
+            src="/static/mascot.jpg"
+            alt="Quintessa"
+            onerror="this.style.display='none'"
+          />
+        </div>
+
+        <div class="wordmark-row">
+          <h1 class="wordmark">QUINTESSA</h1>
+          <span class="wordmark-cursor" aria-hidden="true"></span>
+        </div>
+
+        <div class="tagline">
+          <span>PLAN</span>
+          <span class="sep">&bull;</span>
+          <span>CODE</span>
+          <span class="sep">&bull;</span>
+          <span>AUTOMATE</span>
+        </div>
+      </section>
+
+      <!-- CONVERSATION VIEW -->
+      <section id="chat-scroll" class="chat-scroll" aria-live="polite" hidden></section>
+
+      <!-- COMPOSER (shared between hero and chat mode!) -->
+      <section class="composer-wrap">
+        <form id="chat-form" class="composer" autocomplete="off">
+          <span class="composer-prompt" aria-hidden="true">&gt;</span>
+          <span class="composer-caret" aria-hidden="true"></span>
+          <textarea
+            id="chat-input"
+            rows="1"
+            placeholder="Ask Quintessa anything..."
+            spellcheck="false"
+          ></textarea>
+          <button id="btn-send" class="send-btn" type="submit" title="Send (Enter)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12h14"></path>
+              <path d="m12 5 7 7-7 7"></path>
+            </svg>
+          </button>
+        </form>
+
+        <div id="shortcut-row" class="shortcut-row">
+          <button class="shortcut-btn" type="button" data-action="cartridges">
+            <kbd>Tab</kbd> <span>cartridges</span>
+          </button>
+          <span class="shortcut-sep">|</span>
+          <button class="shortcut-btn" type="button" data-action="commands">
+            <kbd>Ctrl+P</kbd> <span>commands</span>
+          </button>
+          <span class="shortcut-sep">|</span>
+          <button class="shortcut-btn" type="button" data-action="help">
+            <kbd>/</kbd> <span>help</span>
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Status Bar -->
+    <footer class="statusbar">
+      <div class="status-left">
+        <span id="status-dot" class="status-dot"></span>
+        <span id="status-text">Quintessa is ready.</span>
+      </div>
+      <div class="status-right">
+        <span id="active-cart-pill" class="footer-pill">python_core</span>
+        <span id="model-pill" class="footer-model">gemma4:e4b-it-qat</span>
+        <span class="footer-ver">v4.2</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- MODAL: Cartridges (Tab) -->
+  <div id="modal-cartridges" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>CARTRIDGES</span>
+        <button class="modal-close" type="button" data-close>&times;</button>
+      </div>
+      <div id="cartridge-list" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: Commands (Ctrl+P) -->
+  <div id="modal-commands" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>COMMANDS &amp; QUICK PROMPTS</span>
+        <button class="modal-close" type="button" data-close>&times;</button>
+      </div>
+      <div class="modal-body cmd-list">
+        <button class="cmd-item" type="button" data-prompt="Write a Python function to filter even numbers from a list">
+          <span class="cmd-tag tag-core">python_core</span>
+          <span>Filter even numbers from a list</span>
+        </button>
+        <button class="cmd-item" type="button" data-prompt="Write a Python function two_sum that returns the indices of two numbers adding up to target">
+          <span class="cmd-tag tag-algo">python_algo</span>
+          <span>Two Sum (nested loops, multi-arg)</span>
+        </button>
+        <button class="cmd-item" type="button" data-prompt="Write a Python function to count the frequency of each integer in a list and return a dict">
+          <span class="cmd-tag tag-algo">python_algo</span>
+          <span>Count frequencies (dict output)</span>
+        </button>
+        <button class="cmd-item" type="button" data-prompt="Write a Python function to check if a list of integers is sorted in ascending order">
+          <span class="cmd-tag tag-algo">python_algo</span>
+          <span>Is Sorted (boolean predicate)</span>
+        </button>
+        <button class="cmd-item" type="button" data-prompt="Write Intel 8080 assembly to double register B and add 1 into register A">
+          <span class="cmd-tag tag-8080">intel_8080</span>
+          <span>Double B and add 1 into A (8080 asm)</span>
+        </button>
+        <button class="cmd-item" type="button" data-prompt="Write a SQL query to count active users">
+          <span class="cmd-tag tag-oos">out-of-scope</span>
+          <span>Test out-of-scope rejection (SQL)</span>
+        </button>
+        <button id="cmd-clear-chat" class="cmd-item" type="button">
+          <span class="cmd-tag">action</span>
+          <span>Clear chat &amp; return to landing view</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Help (/) -->
+  <div id="modal-help" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>HELP &amp; SHORTCUTS</span>
+        <button class="modal-close" type="button" data-close>&times;</button>
+      </div>
+      <div class="modal-body help-body">
+        <p><strong>Strict 3-Pass Separation of Powers:</strong></p>
+        <ul>
+          <li><strong>Pass 1:</strong> Gemma 4 thinks out loud (streamed live) and emits a strict JSON I/O spec.</li>
+          <li><strong>Pass 2:</strong> Quintessa hot-swaps the matching cartridge adapter, runs MCTS search, and verifies strictly.</li>
+          <li><strong>Pass 3:</strong> Gemma 4 explains only the verified output (2&ndash;3 concise sentences).</li>
+        </ul>
+        <p class="mt-12"><strong>Keyboard Shortcuts:</strong></p>
+        <ul>
+          <li><kbd>Enter</kbd> send prompt &middot; <kbd>Shift+Enter</kbd> newline</li>
+          <li><kbd>Tab</kbd> open cartridges &amp; manual hot-swap</li>
+          <li><kbd>Ctrl+P</kbd> open commands &amp; example prompts</li>
+          <li><kbd>/</kbd> open help (when input is empty) &middot; <kbd>Esc</kbd> close modal</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
