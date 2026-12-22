@@ -1,10 +1,32 @@
-# Quintessa v4.4
+<div align="center">
 
-**A local-first neuro-symbolic program synthesis engine with hot-swappable domain cartridges, strict deterministic verification, and sub-second verified code generation.**
+<h1>QUINTESSA</h1>
 
-> Instead of asking an LLM to hallucinate code directly, Quintessa splits intent translation from verified synthesis: a 986 MB router emits **zero-math symbolic specs**, a frozen `TreeAwarePrefixTransformer` + LoRA cartridge adapter guides MCTS over typed AST/ISA/register grammar rules, and deterministic verifiers guarantee **100% correctness or honest refusal**.
+<p>
+  <img alt="Version" src="https://img.shields.io/badge/version-v4.4-8b5cf6?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-271%20passed-22c55e?style=flat-square" />
+  <img alt="Cartridges" src="https://img.shields.io/badge/cartridges-4%20hot--swap-a855f7?style=flat-square" />
+  <img alt="Router" src="https://img.shields.io/badge/router-1.5B%20Q4__K__M%20(986%20MB)-06b6d4?style=flat-square" />
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" />
+</p>
 
-![Quintessa v4.4 Demo](docs/demo.gif)
+<p>
+  <a href="docs/architecture.md">Architecture</a> |
+  <a href="docs/cartridges.md">Cartridges</a> |
+  <a href="docs/translator.md">Translator</a> |
+  <a href="docs/training.md">Training</a> |
+  <a href="docs/how-it-differs.md">How It Differs</a>
+</p>
+
+<p><strong>Local-first neuro-symbolic program synthesis with hot-swappable domain cartridges and deterministic verification.</strong></p>
+
+<img src="docs/assets/quintessa-tui.png" alt="Quintessa v4.4 Neuro-Symbolic TUI" width="100%" />
+
+</div>
+
+<p>
+  Quintessa splits intent translation from verified synthesis: a 986 MB router emits <strong>zero-math symbolic specs</strong>, a frozen <code>TreeAwarePrefixTransformer</code> + LoRA cartridge adapter guides MCTS over typed AST/ISA/register grammar rules, and deterministic verifiers guarantee <strong>100% correctness or honest refusal</strong>.
+</p>
 
 ---
 
@@ -29,8 +51,8 @@ flowchart LR
 |---|---|---:|---:|---|
 | `python_core` | Single-list Python AST | 72 | 28 | Compositional `map`/`filter`/`sum`/`max`/`min` pipelines |
 | `python_algo` | Algorithmic Python AST | 93 | 71 | Multi-arg functions, dicts, nested loops, early return (`two_sum`, `count_frequencies`) |
-| `intel_8080` | Cycle-accurate Intel 8080 ASM | 55 | 33 | Authentic 8080 flags (`INR`/`DCR` preserve `CY`, `XRA A` 4 T-states, `CMA` touches no flags) |
-| `atmega328p` | Bare-metal ATmega328P C | 89 | 50 | Hardware pin-conflict masking (`I2C` blocks `PC4`/`PC5`/`ADC4`/`ADC5` before softmax) |
+| `intel_8080` | Cycle-accurate Intel 8080 ASM | 67 | 33 | Authentic 8080 flags (`INR`/`DCR` preserve `CY`, `XRA A` 4 T-states, `CMA` touches no flags) |
+| `atmega328p` | Bare-metal ATmega328P C | 140 | 58 | Hardware pin-conflict masking (`I2C` blocks `PC4`/`PC5`/`ADC4`/`ADC5` before softmax) |
 
 ---
 
@@ -112,6 +134,18 @@ Inside the REPL, hot-swap cartridges live with:
 Open `http://127.0.0.1:7862` in your browser.
 
 > *Checkpoints and model weights (`v35_best.pt`, `checkpoints/adapters/*.pt`, `quintessa-router:1.5b`):* `[Download / Release Link Placeholder]`
+
+---
+
+## Documentation
+
+Full guides live in [`docs/`](docs/README.md):
+
+- **[Architecture & How It Works](docs/architecture.md)** — 3-Pass Separation of Powers, `TreeAwarePrefixTransformer`, typed heads, P-UCB MCTS, and LoRA `CartridgeAdapter`s.
+- **[Translator & Router Guide](docs/translator.md)** — How `quintessa-router:1.5b` (`Qwen2.5-Coder-1.5B-Instruct`) was fine-tuned, Pass-1 JSON schemas, Ollama import, and AI-agent reference.
+- **[How Quintessa Differs](docs/how-it-differs.md)** — Comparison against LLMs and pure symbolic solvers, where Quintessa shines, and honest current limitations.
+- **[Training Guide](docs/training.md)** — How the backbone, LoRA adapters, and `quintessa-router:1.5b` were trained, plus exact reproduction commands.
+- **[Cartridges Guide](docs/cartridges.md)** — Built-in domains and a step-by-step tutorial to build, train, and hot-swap your own cartridge.
 
 ---
 

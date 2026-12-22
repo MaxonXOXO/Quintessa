@@ -503,6 +503,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     p.add_argument("--amp-dtype", choices=("auto", "bf16", "fp16", "none"), default="bf16")
     p.add_argument("--simulations", type=int, default=128)
+    p.add_argument("--prior-temp", type=float, default=2.0)
+    p.add_argument("--min-prior-prob", type=float, default=0.0)
     p.add_argument("--host", type=str, default="127.0.0.1")
     p.add_argument("--port", type=int, default=7862)
     p.add_argument("--no-browser", action="store_true")
@@ -517,6 +519,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         device=args.device,
         amp_dtype=args.amp_dtype,
         simulations=args.simulations,
+        prior_temp=args.prior_temp,
+        min_prior_prob=args.min_prior_prob,
         cartridge="python_core",
     )
     app = QuintessaV4App(

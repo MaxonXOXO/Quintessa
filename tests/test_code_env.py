@@ -307,3 +307,19 @@ def test_verify_program_soft_partial_credit_scoring() -> None:
     res_crash = verify_program(crash_ast, scalar_io)
     assert res_crash.is_solved is False
     assert res_crash.soft_score == pytest.approx(0.0)
+
+
+def test_get_legal_code_actions_blocks_duplicate_consecutive_inits() -> None:
+    from env_code.rules import apply_code_rule, get_legal_code_actions
+
+    init_tree = ast.parse("def solve(VAR_0):\n    __HOLE_STMT__")
+    for init_rule in (
+        CodeRuleID.STMT_ASSIGN_VAR1_ZERO,
+        CodeRuleID.STMT_ASSIGN_VAR1_EMPTY_LIST,
+        CodeRuleID.STMT_ASSIGN_VAR1_FIRST,
+    ):
+        actions = get_legal_code_actions(init_tree)
+        path = actions[0][0]
+        next_tree = apply_code_rule(init_tree, path, init_rule)
+        next_rules = {rid for _, rid in get_legal_code_actions(next_tree)}
+        assert init_rule not in next_rules

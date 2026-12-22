@@ -74,6 +74,7 @@ def build_compact_extraction_system_prompt(cartridge_names: Sequence[str] | None
         '- intel_8080: {"cartridge":"intel_8080","spec":{"inputs":["A",...],"expr":{"A":"(-A) & 0xFF"}}}\n'
         '- atmega328p: {"cartridge":"atmega328p","io_spec":{"directives":[...]}}\n'
         '- out-of-scope: {"cartridge":"none","reason":"..."}\n'
+        "python_core/python_algo ONLY accept pure list[int] functions (no input()/print(), no top-level scripts or 'without functions', no scalar-only arithmetic like adding two numbers).\n"
         "Use explicit io_spec ONLY if the user provided concrete I/O examples. Never write code."
     )
 
@@ -133,7 +134,8 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
             "  Available directives: I2C_100KHZ, I2C_400KHZ, ADC_AVCC, ADC_EN, ADC_PRESCALE_128, ADC_CH0..ADC_CH5,",
             "  PWM_FAST_OC0A, PWM_FAST_OC0B, OC0A_DUTY_25/50/75, OC0B_DUTY_25/50/75, PRESCALE_64, PRESCALE_8, OUT_<PIN>, HIGH_<PIN>, PULLUP_<PIN>.",
             '  Raw {"registers": {"DDRB": 32, "PORTB": 32}} is also supported if needed.',
-            "- If the request is outside the supported cartridges (e.g., SQL, HTML, English essay, floats, strings),",
+            "- If the request is outside the supported cartridges (e.g., SQL, HTML, English essay, floats, strings, "
+            "interactive input()/print() scripts, 'without functions'/no-def scripts, or scalar-only math like adding two numbers without a list),",
             '  return {"cartridge": "none", "reason": "..."}.',
             '- All JSON object keys MUST be double-quoted strings (e.g. {"1": 2}); the verifier automatically converts integer-string keys to int.',
             "- Do NOT write code in Pass 1. Output valid JSON only.",

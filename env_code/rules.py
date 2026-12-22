@@ -353,6 +353,44 @@ def _replace_expr_in_parent(
     )
 
 
+def _redundant_prev_init_rule(
+    tree: ast.AST, hole_path: tuple[int, ...]
+) -> CodeRuleID | None:
+    """Return the init rule already emitted as the immediately preceding statement, if any."""
+    if len(hole_path) < 2:
+        return None
+    try:
+        block_owner = resolve_ast_node(tree, hole_path[:-2])
+        block, block_idx = _locate_stmt_block(block_owner, hole_path[-2])
+    except (IndexError, ValueError):
+        return None
+    if block_idx <= 0:
+        return None
+    prev = block[block_idx - 1]
+    if not (
+        isinstance(prev, ast.Assign)
+        and len(prev.targets) == 1
+        and isinstance(prev.targets[0], ast.Name)
+        and prev.targets[0].id == "VAR_1"
+    ):
+        return None
+    val = prev.value
+    if isinstance(val, ast.Constant) and type(val.value) is int and val.value == 0:
+        return CodeRuleID.STMT_ASSIGN_VAR1_ZERO
+    if isinstance(val, ast.List) and not val.elts:
+        return CodeRuleID.STMT_ASSIGN_VAR1_EMPTY_LIST
+    if (
+        isinstance(val, ast.Subscript)
+        and isinstance(val.value, ast.Name)
+        and val.value.id == "VAR_0"
+        and isinstance(val.slice, ast.Constant)
+        and type(val.slice.value) is int
+        and val.slice.value == 0
+    ):
+        return CodeRuleID.STMT_ASSIGN_VAR1_FIRST
+    return None
+
+
 def get_legal_code_actions(
     tree: ast.AST,
     max_depth: int = 12,
@@ -367,6 +405,10 @@ def get_legal_code_actions(
         return []
 
     rules = _HOLE_TOKEN_TO_RULES.get(hole_token, ())
+    if hole_token == HOLE_STMT_TOKEN:
+        skip_rule = _redundant_prev_init_rule(tree, hole_path)
+        if skip_rule is not None:
+            rules = tuple(rid for rid in rules if rid != skip_rule)
     return [(hole_path, rid) for rid in rules]
 
 

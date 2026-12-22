@@ -539,6 +539,15 @@ _OOS_PROMPTS: tuple[tuple[str, str], ...] = (
     ("Explain the history of the Roman Empire in 3 paragraphs.", "General essays and history questions are outside the supported synthesis cartridges."),
     ("Write a Python script to scrape a website using BeautifulSoup.", "Web scraping and external libraries are outside the supported cartridges."),
     ("Solve the differential equation dy/dx = 3*x^2.", "Symbolic calculus is not registered in the current 4-cartridge set."),
+    ("Generate python code to add two numbers without functions, as entered by the user.", "Interactive input()/print() scripts without functions and scalar two-number arithmetic are outside the list-only Python cartridges."),
+    ("Generate a code to add two numbers entered by the user.", "Interactive user input (input()/print()) and scalar two-number arithmetic are outside the list-only Python cartridges."),
+    ("Write a Python script using input() and print() to multiply two integers.", "Interactive input()/print() scripts are not supported by python_core or python_algo (pure list/int functions only)."),
+    ("Write a Python function add(a, b) that returns the sum of two integers.", "Scalar-only two-number arithmetic is outside the supported list-based Python cartridges."),
+    ("Write Python code without def to swap two variables and print them.", "Top-level scripts without functions and print() I/O are outside the supported Python cartridges."),
+    ("Write a Python script to ask the user for a number and print whether it is even or odd.", "Interactive input()/print() scripts and single-scalar checks are outside the supported Python cartridges."),
+    ("Write a Python program to print numbers from 1 to 10 without using a function.", "Top-level scripts without functions and print() output are outside the supported Python cartridges."),
+    ("Write a Python function to compute the factorial of a single integer n.", "Single-scalar recursion/loops are outside the list-based python_core and python_algo cartridges."),
+    ("Write a Python function to check if a single integer n is prime.", "Single-scalar primality testing is outside the list-based python_core and python_algo cartridges."),
 )
 
 

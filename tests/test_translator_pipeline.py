@@ -16,10 +16,15 @@ from cartridges.python_algo.cartridge import PythonAlgoCartridge
 from cartridges.python_core.cartridge import PythonCoreCartridge
 from scripts.generate_translator_data import (
     ALL_CARTRIDGES,
+    _OOS_PROMPTS,
     generate_translator_dataset,
     write_jsonl,
 )
-from scripts.ollama_bridge import parse_extracted_spec
+from scripts.ollama_bridge import (
+    build_compact_extraction_system_prompt,
+    build_extraction_system_prompt,
+    parse_extracted_spec,
+)
 from scripts.train_translator_qlora import (
     TranslatorTrainConfig,
     apply_cli_overrides,
@@ -171,3 +176,18 @@ def test_render_and_write_modelfile_atomic(tmp_path: Path) -> None:
     assert out_path.is_file()
     assert out_path.read_text(encoding="utf-8") == content
     assert not (tmp_path / "Modelfile.tmp").exists()
+
+
+def test_prompts_and_oos_data_cover_near_miss_python_rejects() -> None:
+    compact = build_compact_extraction_system_prompt(ALL_CARTRIDGES)
+    full = build_extraction_system_prompt(ALL_CARTRIDGES)
+
+    for prompt_text in (compact, full):
+        assert "input()/print()" in prompt_text
+        assert "without functions" in prompt_text
+        assert "adding two numbers" in prompt_text
+
+    oos_prompts = [p.lower() for p, _ in _OOS_PROMPTS]
+    assert any("without functions" in p and "add two numbers" in p for p in oos_prompts)
+    assert any("input()" in p for p in oos_prompts)
+    assert any("without def" in p for p in oos_prompts)
