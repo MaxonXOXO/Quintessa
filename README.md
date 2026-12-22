@@ -7,6 +7,8 @@
   <img alt="Tests" src="https://img.shields.io/badge/tests-271%20passed-22c55e?style=flat-square" />
   <img alt="Cartridges" src="https://img.shields.io/badge/cartridges-4%20hot--swap-a855f7?style=flat-square" />
   <img alt="Router" src="https://img.shields.io/badge/router-1.5B%20Q4__K__M%20(986%20MB)-06b6d4?style=flat-square" />
+  <a href="https://huggingface.co/gautham-d/quintessa-v4-core"><img alt="HF Core Model" src="https://img.shields.io/badge/🤗%20Core-quintessa--v4--core-fbbf24?style=flat-square" /></a>
+  <a href="https://huggingface.co/gautham-d/quintessa-router-1.5b"><img alt="HF Router Model" src="https://img.shields.io/badge/🤗%20Router-quintessa--router--1.5b-f59e0b?style=flat-square" /></a>
   <img alt="License" src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" />
 </p>
 
@@ -20,7 +22,7 @@
 
 <p><strong>Local-first neuro-symbolic program synthesis with hot-swappable domain cartridges and deterministic verification.</strong></p>
 
-<img src="docs/assets/quintessa-tui.png" alt="Quintessa v4.4 Neuro-Symbolic TUI" width="100%" />
+<img src="docs/assets/gif.gif" alt="Quintessa v4.4 Neuro-Symbolic TUI Demo" width="100%" />
 
 </div>
 
