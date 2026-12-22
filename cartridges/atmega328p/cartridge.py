@@ -282,7 +282,12 @@ def compile_avr_directives(spec: Mapping[str, Any]) -> tuple[tuple[tuple[str, in
     if hw_errors:
         raise ValueError("; ".join(hw_errors))
 
-    constraints = tuple((name, 0xFF, val) for name, val in sorted(regs.items()) if val != 0)
+    constraints_list = [(name, 0xFF, val) for name, val in sorted(regs.items()) if val != 0]
+    if AvrRuleID.DDRD_CLR_PD2 in seen_rules and not (regs["DDRD"] & (1 << 2)):
+        constraints_list.append(("DDRD", 1 << 2, 0))
+    if AvrRuleID.DDRB_CLR_PB0 in seen_rules and not (regs["DDRB"] & (1 << 0)):
+        constraints_list.append(("DDRB", 1 << 0, 0))
+    constraints = tuple(constraints_list)
     canonical_feats = _infer_canonical_features(regs)
     return constraints, canonical_feats
 

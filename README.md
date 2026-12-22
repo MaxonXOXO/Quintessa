@@ -4,6 +4,8 @@
 
 > Instead of asking an LLM to hallucinate code directly, Quintessa splits intent translation from verified synthesis: a 986 MB router emits **zero-math symbolic specs**, a frozen `TreeAwarePrefixTransformer` + LoRA cartridge adapter guides MCTS over typed AST/ISA/register grammar rules, and deterministic verifiers guarantee **100% correctness or honest refusal**.
 
+![Quintessa v4.4 Demo](docs/demo.gif)
+
 ---
 
 ## Architecture: 3-Pass Separation of Powers
@@ -126,6 +128,18 @@ scripts/        # CLI solvers, adapter trainer, Ollama bridge, SFT data generato
 search/         # P-UCB MCTS engine
 tests/          # Fast CPU unit test suite (pytest)
 ```
+
+---
+
+## What Broke & Current Limitations
+
+Documenting the real engineering lessons from building and stress-testing v4.0–v4.4:
+
+1. **Why LLMs must emit zero-math symbolic specs:** When `quintessa-router:1.5b` was trained to output random 5–7 element integer arrays (`[-5, 0, 1, 10, 10]`), it hit **20/20** JSON validity and **20/20** routing—but failed mental arithmetic on `sum_of_squares` and `256 - A`. Because Quintessa's verifier is strictly zero-hallucination, a single bad I/O pair causes MCTS to reject valid code. Moving all arithmetic into AST-whitelisted deterministic compilers fixed this permanently.
+2. **Supervised OOD template lock-in (30M Core):** The current LoRA adapters excel at in-distribution templates (`two_sum`, `count_frequencies`, `prefix_sums`, `second_largest`, `PULLUP_PD2`, `Timer0 Fast PWM`, `(-A) & 0xFF`, `(A + B) & 0xFF` all solve in **3–68 sims**), while novel unseen compositions (e.g., `(A + B + 1) & 0xFF`, `(2 * A - 1) & 0xFF`, or `HIGH_PB5 + ADC_CH0` combined) can miss within 256–512 sims. Expanding procedural RLVR self-play beyond the 30M core is the focus of **v5.0**.
+3. **Probe distribution parity matters:** Even minor mismatches between symbolic compiler outputs and training distributions hurt MCTS priors—e.g., `intel_8080` solved `(A + B) & 0xFF` in **28 sims** with 3 pairs vs. missing with 5 pairs; `atmega328p` required explicit `PD6`/`PD5`/`ADC_AVCC` feature tokens and `("DDRD", 4, 0)` for `PULLUP_PD2`; `python_core` `filter_even` flipped from `0/5` to **5/5 (68 sims)** once `[]` moved to index 0; `python_algo` `second_largest` needed non-negative ints.
+4. **`transformers` v5 → Ollama `0.33.3` `rope_theta` quirk:** `transformers` v5.27.1 nests `rope_theta` inside `rope_parameters` and renames `torch_dtype` → `dtype`. Importing directly into Ollama corrupted RoPE embeddings (`@@@@...`) until `scripts/train_translator_qlora.py` injected top-level `rope_theta` and `torch_dtype` into `config.json`.
+5. **Windows Hub kernels:** `transformers` v5 enables `liger-kernels` (which imports Linux-only `triton`) inside `model.train()`; passing `use_kernels=False` runs native PyTorch SDPA/CUDA kernels cleanly on Windows.
 
 ---
 

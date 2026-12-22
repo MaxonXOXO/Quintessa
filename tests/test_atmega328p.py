@@ -258,11 +258,11 @@ def test_avr_implied_directive_closure_and_conflict_rejection() -> None:
     assert regs_pwm["OCR0A"] == 128
     assert regs_pwm["TCCR0B"] == 3
 
-    # PULLUP_PD2 must NOT set DDRD bit 2 (remains input)
+    # PULLUP_PD2 must emit BOTH PORTD=4 AND DDRD mask=4 val=0 (matching AvrProblemGenerator)
     spec_pullup = cart.parse_spec('{"directives": ["PULLUP_PD2"]}')
-    regs_pullup = {r: v for r, _m, v in spec_pullup.constraints}
-    assert regs_pullup.get("DDRD", 0) & (1 << 2) == 0
-    assert regs_pullup["PORTD"] & (1 << 2) != 0
+    assert ("PORTD", 0xFF, 4) in spec_pullup.constraints
+    assert ("DDRD", 4, 0) in spec_pullup.constraints
+    assert spec_pullup.features == ("GPIO_IN_PULLUP", "PD2")
 
     # Conflicts after closure must raise ValueError
     with pytest.raises(ValueError, match="conflict"):

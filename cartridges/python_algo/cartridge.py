@@ -73,7 +73,7 @@ def compile_algo_contract_spec(spec: Mapping[str, Any]) -> AlgoProblemSpec:
         return AlgoProblemSpec(problem_id="algo_sym_count_freq", tier=2, task_name="count_frequencies", io_examples=tuple(io_list), arg_types=("list[int]",), return_type="dict[int, int]")
 
     if kind == "prefix_sums":
-        inputs = ([1, 2, 3, 4], [5, -2, 3], [0, 0, 1], [])
+        inputs = ([6], [-3, 6], [9, 3, -4, 4, 1], [])
         io_list = []
         for x in inputs:
             acc = 0
@@ -85,19 +85,11 @@ def compile_algo_contract_spec(spec: Mapping[str, Any]) -> AlgoProblemSpec:
         return AlgoProblemSpec(problem_id="algo_sym_prefix_sums", tier=1, task_name="prefix_sums", io_examples=tuple(io_list), arg_types=("list[int]",), return_type="list[int]")
 
     if kind == "second_largest":
-        inputs = ([3, 1, 5, 2], [10, 20, 4, 15], [1, 9, 3, 7], [-5, -1, -3, -2])
+        inputs = ([2, 7, 4, 9, 1], [5, 5, 3], [1, 4, 8], [0, 4])
         io_list = []
         for x in inputs:
-            mx = x[0]
-            sec = x[1]
-            if sec > mx:
-                mx, sec = sec, mx
-            for v in x[2:]:
-                if v > mx:
-                    sec = mx
-                    mx = v
-                elif v > sec:
-                    sec = v
+            uniq = sorted(set(x), reverse=True)
+            sec = uniq[1] if len(uniq) >= 2 else -1
             io_list.append(((list(x),), sec))
         return AlgoProblemSpec(problem_id="algo_sym_second_largest", tier=2, task_name="second_largest", io_examples=tuple(io_list), arg_types=("list[int]",), return_type="int")
 

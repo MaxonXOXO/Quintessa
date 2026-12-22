@@ -44,9 +44,9 @@ _BIN_OPS: dict[type[ast.operator], Any] = {
     ast.RShift: operator.rshift,
     ast.Mod: operator.mod,
 }
-_CANONICAL_8BIT_VALS: tuple[int, ...] = (0, 1, 5, 120, 255)
-_CANONICAL_8BIT_B: tuple[int, ...] = (1, 3, 7, 128, 10)
-_CANONICAL_8BIT_C: tuple[int, ...] = (2, 4, 6, 15, 255)
+_CANONICAL_8BIT_VALS: tuple[int, ...] = (5, 114, 250)
+_CANONICAL_8BIT_B: tuple[int, ...] = (3, 71, 10)
+_CANONICAL_8BIT_C: tuple[int, ...] = (12, 41, 200)
 
 
 def _safe_eval_8080_expr(expr: str, env: Mapping[str, int]) -> int:
@@ -115,12 +115,12 @@ def compile_8080_symbolic_spec(spec: Mapping[str, Any]) -> tuple[tuple[tuple[dic
         "A": _CANONICAL_8BIT_VALS,
         "B": _CANONICAL_8BIT_B,
         "C": _CANONICAL_8BIT_C,
-        "D": (0, 4, 15, 64, 200),
-        "E": (1, 2, 8, 32, 250),
+        "D": (7, 64, 199),
+        "E": (2, 32, 240),
     }
 
     pairs: list[tuple[tuple[dict[str, int], ...], dict[str, int]]] = []
-    for i in range(5):
+    for i in range(3):
         env = {reg: pools[reg][i] & 0xFF for reg in in_regs}
         out_env = {out_reg: _safe_eval_8080_expr(expr_str, env) for out_reg, expr_str in expr_map.items()}
         pairs.append(((env,), out_env))

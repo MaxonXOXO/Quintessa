@@ -379,3 +379,14 @@ def test_python_algo_symbolic_contracts_balanced_and_exact() -> None:
     spec_ck = cart.parse_spec('{"spec": {"kind": "count_k", "cmp": ">"}}')
     for (xs, k), out in spec_ck.io_examples:
         assert out == sum(1 for v in xs if v > k)
+
+    # Parity checks for prefix_sums and second_largest (non-negative ints, matching generator)
+    spec_ps = cart.parse_spec('{"spec": {"kind": "prefix_sums"}}')
+    assert spec_ps.return_type == "list[int]"
+    assert spec_ps.io_examples[-1] == (([],), [])
+
+    spec_sl = cart.parse_spec('{"spec": {"kind": "second_largest"}}')
+    assert spec_sl.return_type == "int"
+    for (xs,), out in spec_sl.io_examples:
+        assert all(v >= 0 for v in xs)
+        assert out == sorted(set(xs), reverse=True)[1]
