@@ -35,6 +35,15 @@ class _FakeSolver:
         self.solves.append((self.active, raw_io))
         if self.active == "intel_8080":
             return SolveReport(True, "ADD B\nHLT\n; 11 T-states", 2, 2, 18, 42.0)
+        if self.active == "atmega328p":
+            return SolveReport(
+                True,
+                "#include <avr/io.h>\n\nvoid avr_init(void) {\n    DDRB |= (1 << PB5);\n    PORTB |= (1 << PB5);\n}",
+                2,
+                2,
+                3,
+                55.0,
+            )
         if self.active == "python_algo":
             if "dict" in raw_io:
                 return SolveReport(
@@ -433,3 +442,60 @@ def test_extract_json_object_resilient_fallbacks() -> None:
     # Malformed snippet appears in ValueError
     with pytest.raises(ValueError, match="completely_broken_payload"):
         extract_json_object("completely_broken_payload")
+
+
+def test_bridge_routes_atmega328p_and_four_way_swap_sequence() -> None:
+    solver = _FakeSolver()
+    responses = iter(
+        [
+            json.dumps(
+                {
+                    "cartridge": "python_core",
+                    "io_spec": [[[1, 2, 3, 4], [2, 4]], [[], []]],
+                    "fn_name": "filter_even",
+                    "arg_name": "nums",
+                }
+            ),
+            "Core OK.",
+            json.dumps(
+                {
+                    "cartridge": "python_algo",
+                    "arg_types": ["list[int]", "int"],
+                    "return_type": "list[int]",
+                    "fn_name": "two_sum",
+                    "arg_names": ["nums", "target"],
+                    "io_spec": [[[[2, 7], 9], [0, 1]], [[[1, 2], 9], []]],
+                }
+            ),
+            "Algo OK.",
+            json.dumps(
+                {
+                    "cartridge": "intel_8080",
+                    "io_spec": [[{"A": 5, "B": 3}, {"A": 8}]],
+                }
+            ),
+            "8080 OK.",
+            json.dumps(
+                {
+                    "cartridge": "atmega328p",
+                    "io_spec": {"registers": {"DDRB": 32, "PORTB": 32}},
+                }
+            ),
+            "AVR OK.",
+        ]
+    )
+    bridge = OllamaBridge(
+        solver=solver,  # type: ignore[arg-type]
+        chat_fn=lambda _msgs: next(responses),
+        output_fn=lambda _s: None,
+    )
+    bridge.run_prompt("filter evens")
+    bridge.run_prompt("two sum")
+    bridge.run_prompt("8080 add B to A")
+    res_avr = bridge.run_prompt("Configure ATmega328P PB5 output high")
+    assert res_avr.report is not None and res_avr.report.solved is True
+    assert "void avr_init(void)" in (res_avr.report.code or "")
+    assert solver.swaps == ["python_core", "python_algo", "intel_8080", "atmega328p"]
+    assert "atmega328p" in build_extraction_system_prompt(
+        ["python_core", "python_algo", "intel_8080", "atmega328p"]
+    )

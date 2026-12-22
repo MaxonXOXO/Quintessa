@@ -41,7 +41,7 @@ _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IG
 @dataclass(frozen=True)
 class ExtractedSpec:
     cartridge: str
-    io_spec: list[Any]
+    io_spec: Any
     fn_name: str | None = None
     arg_name: str | None = None
     arg_names: tuple[str, ...] = ()
@@ -84,12 +84,15 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
             "  (is_sorted, contains_duplicate, has_pair_with_sum), dict/frequency tasks (count_frequencies),",
             "  or nested-loop / two-pointer tasks (two_sum, remove_duplicates, dot_product, merge_alternating, second_largest).",
             "- intel_8080: Intel 8080 8-bit register/flag assembly tasks.",
+            "- atmega328p: bare-metal ATmega328P C peripheral init (GPIO DDRB/C/D & PORTB/C/D,",
+            "  Timer0 Fast PWM TCCR0A/B & OCR0A/B, 10-bit ADC ADMUX/ADCSRA, I2C/TWI TWBR/TWCR).",
             "",
             "Respond with ONLY a single JSON object matching one of these schemas:",
             '1) python_core: {"cartridge": "python_core", "io_spec": [...], "fn_name": "<snake_case>", "arg_name": "nums"}',
             '2) python_algo: {"cartridge": "python_algo", "arg_types": ["list[int]", "int"], "return_type": "list[int]", "io_spec": [...], "fn_name": "<snake_case>", "arg_names": ["nums", "target"]}',
             '3) intel_8080:  {"cartridge": "intel_8080", "io_spec": [...]}',
-            '4) Out-of-scope: {"cartridge": "none", "reason": "<short reason>"}',
+            '4) atmega328p:  {"cartridge": "atmega328p", "io_spec": {"registers": {"DDRB": 32, "PORTB": 32}}}',
+            '5) Out-of-scope: {"cartridge": "none", "reason": "<short reason>"}',
             "",
             "Strict spec-hygiene rules:",
             "- For python_core tasks, always provide a clean PEP-8 `arg_name` (e.g., `nums`, `items`, `values`)",
@@ -107,6 +110,10 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
             '  {"cartridge": "python_algo", "arg_types": ["list[int]"], "return_type": "dict[int, int]", "fn_name": "count_frequencies", "arg_names": ["nums"], "io_spec": [[[1, 2, 1], {"1": 2, "2": 1}], [[], {}]]}',
             "- For intel_8080, provide 3-4 register I/O pairs using 8-bit unsigned values (0..255), e.g.:",
             '  [[{"A": 5, "B": 3}, {"A": 8}], [{"A": 10, "B": 2}, {"A": 12}], [{"A": 250, "B": 10}, {"A": 4}]]',
+            "- For atmega328p, io_spec is a JSON object mapping register names to exact bytes or {mask, value} objects:",
+            '  {"registers": {"DDRB": 32, "PORTB": 32}} or {"DDRB": {"mask": 32, "value": 32}}.',
+            "  Key ATmega328P bit values: PB5=32, PD6=64, PD5=32, TWEN=4, TWBR=72 (100kHz) / 12 (400kHz),",
+            "  REFS0=64, ADEN=128, ADPS2|1|0=7 (/128), WGM01|00=3 (Fast PWM), COM0A1=128, COM0B1=32, CS01|00=3 (/64).",
             "- If the request is outside the supported cartridges (e.g., SQL, HTML, English essay, floats, strings),",
             '  return {"cartridge": "none", "reason": "..."}.',
             '- All JSON object keys MUST be double-quoted strings (e.g. {"1": 2}); the verifier automatically converts integer-string keys to int.',
@@ -298,7 +305,14 @@ def parse_extracted_spec(raw_text: str, valid_cartridges: Sequence[str]) -> Extr
     io_spec = obj.get("io_spec")
     if io_spec is None:
         io_spec = obj.get("io_examples")
-    if not isinstance(io_spec, list) or not io_spec:
+    if cart == "atmega328p":
+        if io_spec is None and isinstance(obj.get("registers"), Mapping):
+            io_spec = {"registers": dict(obj["registers"])}
+        if not isinstance(io_spec, Mapping) or not io_spec:
+            raise ValueError(
+                "'io_spec' for atmega328p must be a non-empty register dict object"
+            )
+    elif not isinstance(io_spec, list) or not io_spec:
         raise ValueError("'io_spec' must be a non-empty list of I/O pairs")
 
     fn_name = obj.get("fn_name")
