@@ -1,0 +1,9 @@
+{
+  "name": "atmega328p",
+  "version": "1.0.0",
+  "description": "Bare-metal ATmega328P register initialization synthesis with hardware pin-multiplexing conflict masks and pure-Python peripheral simulator.",
+  "vocab_size": 140,
+  "num_rules": 58,
+  "max_seq_len": 384,
+  "default_adapter_path": "checkpoints/adapters/atmega328p_v43.pt"
+}
