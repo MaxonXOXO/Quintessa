@@ -288,6 +288,7 @@ def train_translator(
     cfg: TranslatorTrainConfig,
     resume_dir: Path | None = None,
     merge_out: Path | None = None,
+    max_steps: int | None = None,
 ) -> dict[str, Any]:
     """Run LoRA/QLoRA SFT training on Qwen2.5-Coder-1.5B-Instruct."""
     torch, transformers, peft, _bnb = _import_training_stack(cfg.load_in_4bit)
@@ -377,6 +378,8 @@ def train_translator(
     )
     steps_per_epoch = math.ceil(len(train_samples) / (cfg.batch_size * cfg.grad_accum_steps))
     total_opt_steps = max(1, steps_per_epoch * cfg.epochs)
+    if max_steps is not None and max_steps > 0:
+        total_opt_steps = min(total_opt_steps, int(max_steps))
     warmup_steps = int(total_opt_steps * cfg.warmup_ratio)
 
     def _lr_lambda(step: int) -> float:
@@ -445,6 +448,31 @@ def train_translator(
                         best_val_loss = val_loss
                         model.save_pretrained(str(adapter_out))
                         tokenizer.save_pretrained(str(adapter_out))
+
+                if max_steps is not None and max_steps > 0 and global_step >= int(max_steps):
+                    break
+
+        if max_steps is not None and max_steps > 0 and global_step >= int(max_steps):
+            epoch_val = _evaluate_val_loss(model, val_samples, cfg.batch_size, pad_id, device, torch)
+            print(
+                f"reached max_steps={max_steps} | train_loss={running_loss / max(1, micro_count):.4f} "
+                f"| val_loss={epoch_val:.4f}",
+                flush=True,
+            )
+            if not val_samples or epoch_val <= best_val_loss:
+                best_val_loss = epoch_val
+                model.save_pretrained(str(adapter_out))
+                tokenizer.save_pretrained(str(adapter_out))
+            _write_json_atomic(
+                {
+                    "epoch": epoch + 1,
+                    "global_step": global_step,
+                    "best_val_loss": best_val_loss,
+                    "last_train_loss": last_train_loss,
+                },
+                state_path,
+            )
+            break
 
         epoch_val = _evaluate_val_loss(model, val_samples, cfg.batch_size, pad_id, device, torch)
         print(
@@ -523,6 +551,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--rank", type=int, default=None)
     p.add_argument("--alpha", type=int, default=None)
     p.add_argument("--max-seq-len", type=int, default=None)
+    p.add_argument("--max-steps", type=int, default=None, help="Stop cleanly after N optimizer steps")
     p.add_argument("--seed", type=int, default=None)
     p.add_argument(
         "--write-modelfile-only",
@@ -577,7 +606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Wrote Ollama Modelfile to {cfg.modelfile_path}")
         return 0
 
-    train_translator(cfg, resume_dir=args.resume, merge_out=args.merge_out)
+    train_translator(cfg, resume_dir=args.resume, merge_out=args.merge_out, max_steps=args.max_steps)
     return 0
 
 

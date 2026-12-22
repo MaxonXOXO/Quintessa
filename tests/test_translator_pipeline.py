@@ -123,7 +123,7 @@ def test_generate_translator_dataset_validates_all_cartridges(tmp_path: Path) ->
 def test_translator_config_and_cli_overrides() -> None:
     cfg = TranslatorTrainConfig.from_yaml("configs/translator_qlora.yaml")
     assert cfg.base_model == "Qwen/Qwen2.5-Coder-1.5B-Instruct"
-    assert cfg.max_seq_len == 560
+    assert cfg.max_seq_len == 608
     assert cfg.load_in_4bit is False
     assert cfg.lora_rank == 16
     assert cfg.lora_alpha == 32

@@ -85,6 +85,8 @@ def _infer_canonical_features(regs: Mapping[str, int]) -> tuple[str, ...]:
             feats.append("I2C_400KHZ")
     if regs.get("ADCSRA", 0) & 0x80:
         feats.append("ADC_EN")
+        if regs.get("ADMUX", 0) & 0x40:
+            feats.append("ADC_AVCC")
         ch = regs.get("ADMUX", 0) & 0x0F
         if 0 <= ch <= 5:
             feats.append(f"ADC_CH{ch}")

@@ -181,7 +181,7 @@ def test_parse_spec_symbolic_directives_compile_exact_bytes() -> None:
     st_list = cart.initial_state(spec_list)
     c_map = {reg: val for reg, _mask, val in st_list.constraints}
     assert c_map == {"ADCSRA": 135, "ADMUX": 64, "TWBR": 72, "TWCR": 4}
-    assert st_list.features == ("I2C_EN", "I2C_100KHZ", "ADC_EN", "ADC_CH0", "ADC_PRESCALE_128")
+    assert st_list.features == ("I2C_EN", "I2C_100KHZ", "ADC_EN", "ADC_AVCC", "ADC_CH0", "ADC_PRESCALE_128")
 
     spec_kw = cart.parse_spec(
         '{"i2c_khz": 100, "adc_channel": 0, "adc_ref": "AVCC", "adc_prescaler": 128}'
@@ -245,6 +245,10 @@ def test_avr_implied_directive_closure_and_conflict_rejection() -> None:
     assert regs_combo["PORTB"] == 32
     assert regs_combo["ADMUX"] == 64
     assert regs_combo["ADCSRA"] == 135
+    assert "ADC_AVCC" in spec_combo.features
+    assert "ADC_EN" in spec_combo.features
+    assert "GPIO_HIGH" in spec_combo.features
+    assert "PB5" in spec_combo.features
 
     # PWM_FAST_OC0A / OC0A_DUTY_50 -> auto-adds OUT_PD6 (DDRD |= 1<<6) and TCCR0A Fast PWM + COM0A1
     spec_pwm = cart.parse_spec('{"directives": ["OC0A_DUTY_50", "PRESCALE_64"]}')
