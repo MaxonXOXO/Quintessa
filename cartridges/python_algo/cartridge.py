@@ -26,6 +26,159 @@ from cartridges.python_algo.verifier import verify_algo_program
 
 _MANIFEST_PATH = Path(__file__).resolve().parent / "manifest.json"
 
+_CMP_FUNCS: dict[str, Any] = {
+    ">": lambda a, b: a > b,
+    "<": lambda a, b: a < b,
+    ">=": lambda a, b: a >= b,
+    "<=": lambda a, b: a <= b,
+    "==": lambda a, b: a == b,
+    "!=": lambda a, b: a != b,
+}
+
+
+def compile_algo_contract_spec(spec: Mapping[str, Any]) -> AlgoProblemSpec:
+    """Deterministically compile a declarative python_algo contract into verified I/O pairs."""
+    kind = str(spec.get("kind", "")).strip().lower()
+    cmp_sym = str(spec.get("cmp", ">")).strip()
+    if kind in ("count_k", "filter_k") and cmp_sym not in _CMP_FUNCS:
+        raise ValueError(f"Unsupported comparison operator {cmp_sym!r} for {kind}")
+    cmp_fn = _CMP_FUNCS.get(cmp_sym, _CMP_FUNCS[">"])
+
+    if kind == "is_sorted":
+        inputs = ([1, 2, 3, 4], [1, 3, 2, 4], [5, 5, 6], [4, 3, 2, 1], [])
+        io = tuple(((list(x),), all(x[i] <= x[i + 1] for i in range(len(x) - 1))) for x in inputs)
+        return AlgoProblemSpec(problem_id="algo_sym_is_sorted", tier=1, task_name="is_sorted", io_examples=io, arg_types=("list[int]",), return_type="bool")
+
+    if kind == "contains_duplicate":
+        inputs = ([1, 2, 3, 1], [1, 2, 3, 4], [5, 5], [7, 8, 9], [])
+        io = tuple(((list(x),), len(x) != len(set(x))) for x in inputs)
+        return AlgoProblemSpec(problem_id="algo_sym_contains_dup", tier=1, task_name="contains_duplicate", io_examples=io, arg_types=("list[int]",), return_type="bool")
+
+    if kind == "remove_duplicates":
+        inputs = ([1, 2, 1, 3, 2], [4, 4, 4], [1, 2, 3], [], [3, 1, 3, 5])
+        io = tuple(
+            ((list(x),), list(dict.fromkeys(x)))
+            for x in inputs
+        )
+        return AlgoProblemSpec(problem_id="algo_sym_remove_dup", tier=2, task_name="remove_duplicates", io_examples=io, arg_types=("list[int]",), return_type="list[int]")
+
+    if kind == "count_frequencies":
+        inputs = ([1, 2, 1, 3, 2, 1], [4, 4], [-1, 0, -1], [], [5])
+        io_list: list[tuple[tuple[Any, ...], Any]] = []
+        for x in inputs:
+            counts: dict[int, int] = {}
+            for v in x:
+                counts[v] = counts.get(v, 0) + 1
+            io_list.append(((list(x),), counts))
+        return AlgoProblemSpec(problem_id="algo_sym_count_freq", tier=2, task_name="count_frequencies", io_examples=tuple(io_list), arg_types=("list[int]",), return_type="dict[int, int]")
+
+    if kind == "prefix_sums":
+        inputs = ([1, 2, 3, 4], [5, -2, 3], [0, 0, 1], [])
+        io_list = []
+        for x in inputs:
+            acc = 0
+            out = []
+            for v in x:
+                acc += v
+                out.append(acc)
+            io_list.append(((list(x),), out))
+        return AlgoProblemSpec(problem_id="algo_sym_prefix_sums", tier=1, task_name="prefix_sums", io_examples=tuple(io_list), arg_types=("list[int]",), return_type="list[int]")
+
+    if kind == "second_largest":
+        inputs = ([3, 1, 5, 2], [10, 20, 4, 15], [1, 9, 3, 7], [-5, -1, -3, -2])
+        io_list = []
+        for x in inputs:
+            mx = x[0]
+            sec = x[1]
+            if sec > mx:
+                mx, sec = sec, mx
+            for v in x[2:]:
+                if v > mx:
+                    sec = mx
+                    mx = v
+                elif v > sec:
+                    sec = v
+            io_list.append(((list(x),), sec))
+        return AlgoProblemSpec(problem_id="algo_sym_second_largest", tier=2, task_name="second_largest", io_examples=tuple(io_list), arg_types=("list[int]",), return_type="int")
+
+    if kind == "max_adjacent_diff":
+        inputs = ([1, 5, 2, 9], [10, 10, 10], [-3, 4, 1, -2], [2, 8, 3])
+        io_list = []
+        for x in inputs:
+            out = max(abs(x[i + 1] - x[i]) for i in range(len(x) - 1))
+            io_list.append(((list(x),), out))
+        return AlgoProblemSpec(problem_id="algo_sym_max_adj_diff", tier=3, task_name="max_adjacent_diff", io_examples=tuple(io_list), arg_types=("list[int]",), return_type="int")
+
+    if kind == "find_index":
+        multi = (([1, 4, 2, 7], 2), ([5, 6, 7], 9), ([3, 3, 1], 3), ([], 4))
+        io_list = []
+        for xs, target in multi:
+            idx = xs.index(target) if target in xs else -1
+            io_list.append(((list(xs), target), idx))
+        return AlgoProblemSpec(problem_id="algo_sym_find_index", tier=1, task_name="find_index", io_examples=tuple(io_list), arg_types=("list[int]", "int"), return_type="int")
+
+    if kind == "dot_product":
+        multi2 = (([1, 2, 3], [4, 5, 6]), ([2, -1], [3, 4]), ([0, 5, 1], [7, 2, 9]), ([], []))
+        io = tuple(((list(a), list(b)), sum(x * y for x, y in zip(a, b))) for a, b in multi2)
+        return AlgoProblemSpec(problem_id="algo_sym_dot_product", tier=1, task_name="dot_product", io_examples=io, arg_types=("list[int]", "list[int]"), return_type="int")
+
+    if kind == "merge_alternating":
+        multi2 = (([1, 3, 5], [2, 4, 6]), ([10, 20], [1, 2]), ([7], [8]), ([], []))
+        io_list = []
+        for a, b in multi2:
+            out = []
+            for i in range(min(len(a), len(b))):
+                out.append(a[i])
+                out.append(b[i])
+            io_list.append(((list(a), list(b)), out))
+        return AlgoProblemSpec(problem_id="algo_sym_merge_alt", tier=2, task_name="merge_alternating", io_examples=tuple(io_list), arg_types=("list[int]", "list[int]"), return_type="list[int]")
+
+    if kind == "list_intersection":
+        multi2 = (([1, 2, 3, 4], [3, 4, 5]), ([1, 2], [3, 4]), ([2, 2, 3], [2, 5]), ([], [1, 2]))
+        io_list = []
+        for a, b in multi2:
+            out = []
+            for v in a:
+                if v in b and v not in out:
+                    out.append(v)
+            io_list.append(((list(a), list(b)), out))
+        return AlgoProblemSpec(problem_id="algo_sym_intersection", tier=3, task_name="list_intersection", io_examples=tuple(io_list), arg_types=("list[int]", "list[int]"), return_type="list[int]")
+
+    if kind == "two_sum":
+        multi = (([2, 7, 11, 15], 9), ([3, 2, 4], 6), ([1, 2, 3], 10), ([3, 3], 6), ([], 5))
+        io_list = []
+        for xs, target in multi:
+            ans: list[int] = []
+            for i in range(len(xs)):
+                for j in range(i + 1, len(xs)):
+                    if xs[i] + xs[j] == target:
+                        ans = [i, j]
+                        break
+                if ans:
+                    break
+            io_list.append(((list(xs), target), ans))
+        return AlgoProblemSpec(problem_id="algo_sym_two_sum", tier=3, task_name="two_sum", io_examples=tuple(io_list), arg_types=("list[int]", "int"), return_type="list[int]")
+
+    if kind == "has_pair_with_sum":
+        multi = (([2, 7, 11], 9), ([1, 2, 3], 10), ([3, 3], 6), ([4, 5], 12), ([], 1))
+        io_list = []
+        for xs, target in multi:
+            found = any(xs[i] + xs[j] == target for i in range(len(xs)) for j in range(i + 1, len(xs)))
+            io_list.append(((list(xs), target), found))
+        return AlgoProblemSpec(problem_id="algo_sym_has_pair", tier=3, task_name="has_pair_with_sum", io_examples=tuple(io_list), arg_types=("list[int]", "int"), return_type="bool")
+
+    if kind == "count_k":
+        multi = (([1, 5, 2, 8, 3], 3), ([-2, 0, 4, 4], 0), ([1, 1, 2], 1), ([], 5))
+        io = tuple(((list(xs), k), sum(1 for v in xs if cmp_fn(v, k))) for xs, k in multi)
+        return AlgoProblemSpec(problem_id="algo_sym_count_k", tier=2, task_name="count_k", io_examples=io, arg_types=("list[int]", "int"), return_type="int")
+
+    if kind == "filter_k":
+        multi = (([1, 5, 2, 8, 3], 3), ([-2, 0, 4, 4], 0), ([1, 1, 2], 1), ([], 5))
+        io = tuple(((list(xs), k), [v for v in xs if cmp_fn(v, k)]) for xs, k in multi)
+        return AlgoProblemSpec(problem_id="algo_sym_filter_k", tier=3, task_name="filter_k", io_examples=io, arg_types=("list[int]", "int"), return_type="list[int]")
+
+    raise ValueError(f"Unsupported python_algo contract kind: {kind!r}")
+
 
 def _infer_type_str(val: Any) -> str:
     if isinstance(val, bool):
@@ -207,11 +360,23 @@ class PythonAlgoCartridge(Cartridge):
         def _norm_pair(
             pair: Any,
             expected_arity: int | None = None,
+            expected_return_type: str | None = None,
         ) -> tuple[tuple[Any, ...], Any]:
             if isinstance(pair, Mapping):
-                if "input" not in pair or "output" not in pair:
-                    raise ValueError("JSON object pairs require 'input' and 'output' keys")
-                inp, out = pair["input"], pair["output"]
+                in_key = "inputs" if "inputs" in pair else ("input" if "input" in pair else None)
+                if in_key is None or "output" not in pair:
+                    raise ValueError("JSON object pairs require 'inputs'/'input' and 'output' keys")
+                inp, out = pair[in_key], pair["output"]
+                if (
+                    expected_arity is not None
+                    and expected_arity >= 2
+                    and isinstance(inp, (list, tuple))
+                    and len(inp) == expected_arity
+                ):
+                    return (
+                        tuple(_coerce_int_dict_keys(x) for x in inp),
+                        _coerce_int_dict_keys(out),
+                    )
                 if isinstance(inp, list) and inp and isinstance(inp[0], (list, dict)):
                     return tuple(_coerce_int_dict_keys(x) for x in inp), _coerce_int_dict_keys(out)
                 return (_coerce_int_dict_keys(inp),), _coerce_int_dict_keys(out)
@@ -230,9 +395,22 @@ class PythonAlgoCartridge(Cartridge):
                         and isinstance(inp, (list, tuple))
                         and len(inp) == expected_arity
                     ):
+                        # Guard against [nums, target] missing its expected output
+                        ret_norm = (expected_return_type or "").replace(" ", "").lower()
+                        if ret_norm.startswith("list") and not isinstance(out, (list, tuple)):
+                            raise ValueError(
+                                f"Multi-arg pair {pair!r} appears to be missing its expected output "
+                                f"(expected return_type={expected_return_type!r}). "
+                                'Use {"inputs": [arg0, arg1], "output": expected}.'
+                            )
                         return (
                             tuple(_coerce_int_dict_keys(x) for x in inp),
                             _coerce_int_dict_keys(out),
+                        )
+                    if expected_arity is not None and expected_arity >= 2:
+                        raise ValueError(
+                            f"Multi-arg pair {pair!r} is missing its expected output for arity={expected_arity}. "
+                            'Use {"inputs": [arg0, arg1], "output": expected}.'
                         )
                     return (_coerce_int_dict_keys(inp),), _coerce_int_dict_keys(out)
                 return (
@@ -245,10 +423,18 @@ class PythonAlgoCartridge(Cartridge):
             pairs = [_norm_pair(json.loads(s.strip())) for s in text.split(";") if s.strip()]
         else:
             parsed = json.loads(text)
+            if isinstance(parsed, Mapping) and "spec" in parsed and isinstance(parsed["spec"], Mapping):
+                return compile_algo_contract_spec(parsed["spec"])
+            if isinstance(parsed, Mapping) and "kind" in parsed:
+                return compile_algo_contract_spec(parsed)
             if isinstance(parsed, Mapping) and "io_examples" in parsed:
                 raw_arg_types = tuple(parsed.get("arg_types") or ())
                 expected_arity = len(raw_arg_types) if raw_arg_types else None
-                raw_io = [_norm_pair(p, expected_arity=expected_arity) for p in parsed["io_examples"]]
+                expected_ret = str(parsed["return_type"]) if parsed.get("return_type") else None
+                raw_io = [
+                    _norm_pair(p, expected_arity=expected_arity, expected_return_type=expected_ret)
+                    for p in parsed["io_examples"]
+                ]
                 arg_types = raw_arg_types or tuple(_infer_type_str(a) for a in raw_io[0][0])
                 return_type = str(parsed.get("return_type") or _infer_type_str(raw_io[0][1]))
                 constants = tuple(int(c) for c in parsed.get("constants", ()))

@@ -229,3 +229,22 @@ def test_intel_8080_parse_spec_pairs_flat_dict_list() -> None:
     assert len(spec.io_examples) == 2
     assert spec.io_examples[0] == (({"A": 5},), {"A": 251})
     assert spec.io_examples[1] == (({"A": 10},), {"A": 246})
+
+
+def test_intel_8080_symbolic_spec_compiler_and_safety() -> None:
+    cart = load_cartridge("intel_8080")
+    spec = cart.parse_spec('{"spec": {"inputs": ["A"], "expr": {"A": "(-A) & 0xFF"}}}')
+    assert len(spec.io_examples) == 5
+    for (in_env,), out_env in spec.io_examples:
+        assert out_env["A"] == (-in_env["A"]) & 0xFF
+    assert {in_env["A"] for (in_env,), _ in spec.io_examples} == {0, 1, 5, 120, 255}
+
+    spec2 = cart.parse_spec('{"spec": {"inputs": ["A", "B"], "expr": {"A": "(A + B) & 0xFF"}}}')
+    for (in_env,), out_env in spec2.io_examples:
+        assert out_env["A"] == (in_env["A"] + in_env["B"]) & 0xFF
+
+    # Reject unsafe AST expressions
+    with pytest.raises(ValueError):
+        cart.parse_spec('{"spec": {"inputs": ["A"], "expr": {"A": "__import__(\\"os\\")"}}}')
+    with pytest.raises(ValueError):
+        cart.parse_spec('{"spec": {"inputs": ["A"], "expr": {"A": "A.bit_length()"}}}')

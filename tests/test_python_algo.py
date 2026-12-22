@@ -332,3 +332,50 @@ def test_python_algo_parse_spec_normalizes_flat_multi_arg_tuples() -> None:
     spec = cart.parse_spec(raw)
     assert spec.io_examples[0] == (([2, 7, 11, 15], 9), [0, 1])
     assert spec.io_examples[1] == (([1, 2, 3], 10), [])
+
+    # Explicit {"inputs": [...], "output": ...} object format
+    raw_obj = (
+        '{"io_examples": [{"inputs": [[2, 7, 11, 15], 9], "output": [0, 1]}], '
+        '"arg_types": ["list[int]", "int"], "return_type": "list[int]"}'
+    )
+    spec_obj = cart.parse_spec(raw_obj)
+    assert spec_obj.io_examples[0] == (([2, 7, 11, 15], 9), [0, 1])
+
+    # Missing output (e.g., [[2, 7, 11, 15], 9]) must raise ValueError cleanly
+    raw_missing = (
+        '{"io_examples": [[[2, 7, 11, 15], 9]], '
+        '"arg_types": ["list[int]", "int"], "return_type": "list[int]"}'
+    )
+    with pytest.raises(ValueError, match="missing its expected output"):
+        cart.parse_spec(raw_missing)
+
+
+def test_python_algo_symbolic_contracts_balanced_and_exact() -> None:
+    cart = load_cartridge("python_algo")
+
+    spec_dup = cart.parse_spec('{"spec": {"kind": "contains_duplicate"}}')
+    outs_dup = {out for _inp, out in spec_dup.io_examples}
+    assert outs_dup == {True, False}
+    assert spec_dup.return_type == "bool"
+
+    spec_sorted = cart.parse_spec('{"spec": {"kind": "is_sorted"}}')
+    assert {out for _inp, out in spec_sorted.io_examples} == {True, False}
+
+    spec_two = cart.parse_spec('{"spec": {"kind": "two_sum"}}')
+    assert spec_two.arg_types == ("list[int]", "int")
+    assert spec_two.return_type == "list[int]"
+    assert any(out != [] for _inp, out in spec_two.io_examples)
+    assert any(out == [] for _inp, out in spec_two.io_examples)
+    for (xs, target), ans in spec_two.io_examples:
+        if ans:
+            assert xs[ans[0]] + xs[ans[1]] == target
+
+    spec_freq = cart.parse_spec('{"spec": {"kind": "count_frequencies"}}')
+    assert spec_freq.return_type == "dict[int, int]"
+    for (xs,), counts in spec_freq.io_examples:
+        assert all(type(k) is int for k in counts.keys())
+        assert sum(counts.values()) == len(xs)
+
+    spec_ck = cart.parse_spec('{"spec": {"kind": "count_k", "cmp": ">"}}')
+    for (xs, k), out in spec_ck.io_examples:
+        assert out == sum(1 for v in xs if v > k)

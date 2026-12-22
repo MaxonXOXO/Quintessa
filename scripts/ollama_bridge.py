@@ -61,6 +61,23 @@ class BridgeResult:
     error: str | None = None
 
 
+def build_compact_extraction_system_prompt(cartridge_names: Sequence[str] | None = None) -> str:
+    """Compact ~140-token zero-math Pass-1 system prompt for Quintessa routers."""
+    names = list(cartridge_names) if cartridge_names is not None else list_cartridges()
+    carts = ", ".join(names)
+    return (
+        f"You are Quintessa's neuro-symbolic router. Available cartridges: {carts}.\n"
+        "Prefer ZERO-MATH symbolic specs so pure Python computes exact I/O pairs.\n"
+        "Return ONLY valid JSON matching the cartridge schema:\n"
+        '- python_core: {"cartridge":"python_core","spec":{"op":"sum|count|filter|map|max|min|index_weighted_sum|even_index_sum","map":"<expr>","filter":"<expr>"},"fn_name":"...","arg_name":"nums"}\n'
+        '- python_algo: {"cartridge":"python_algo","spec":{"kind":"two_sum|is_sorted|contains_duplicate|remove_duplicates|count_frequencies|prefix_sums|second_largest|max_adjacent_diff|find_index|dot_product|merge_alternating|list_intersection|has_pair_with_sum|count_k|filter_k"},"fn_name":"...","arg_names":[...]}\n'
+        '- intel_8080: {"cartridge":"intel_8080","spec":{"inputs":["A",...],"expr":{"A":"(-A) & 0xFF"}}}\n'
+        '- atmega328p: {"cartridge":"atmega328p","io_spec":{"directives":[...]}}\n'
+        '- out-of-scope: {"cartridge":"none","reason":"..."}\n'
+        "Use explicit io_spec ONLY if the user provided concrete I/O examples. Never write code."
+    )
+
+
 def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None) -> str:
     """Build the Pass-1 system prompt with live cartridge inventory and spec hygiene rules."""
     names = list(cartridge_names) if cartridge_names is not None else list_cartridges()
@@ -98,14 +115,14 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
             "- For python_core tasks, always provide a clean PEP-8 `arg_name` (e.g., `nums`, `items`, `values`)",
             "  rather than null, and a descriptive snake_case `fn_name`.",
             "- For python_algo tasks, always provide `arg_names` (list of PEP-8 names matching arity), `arg_types`,",
-            "  and `return_type`. Multi-arg io_spec entries are [[arg0, arg1], expected_output] or [arg0, arg1, expected_output].",
+            '  and `return_type`. ALWAYS use explicit {"inputs": [...], "output": ...} objects so outputs are never dropped.',
             "- For list-returning python_core / python_algo tasks, always include 4-5 diverse examples including [[], []],",
             "  and never put the min/max at index 0 in every example.",
             "- Double-check arithmetic on every I/O example (especially negative numbers, wrap-around, and 0-based indices in two_sum).",
             "- For python_core io_spec, each element is [input_list, expected_output], e.g.:",
             "  [[[1, 2, 3, 4], [2, 4]], [[-3, -2, 0, 5], [-2, 0]], [[-1, 3], []], [[], []]]",
             "- For python_algo multi-arg io_spec example (two_sum):",
-            '  {"cartridge": "python_algo", "arg_types": ["list[int]", "int"], "return_type": "list[int]", "fn_name": "two_sum", "arg_names": ["nums", "target"], "io_spec": [[[[2, 7, 11, 15], 9], [0, 1]], [[[1, 2, 3], 10], []]]}',
+            '  {"cartridge": "python_algo", "arg_types": ["list[int]", "int"], "return_type": "list[int]", "fn_name": "two_sum", "arg_names": ["nums", "target"], "io_spec": [{"inputs": [[2, 7, 11, 15], 9], "output": [0, 1]}, {"inputs": [[3, 2, 4], 6], "output": [1, 2]}, {"inputs": [[1, 2, 3], 10], "output": []}, {"inputs": [[], 5], "output": []}]}',
             "- For python_algo dict io_spec example (count_frequencies):",
             '  {"cartridge": "python_algo", "arg_types": ["list[int]"], "return_type": "dict[int, int]", "fn_name": "count_frequencies", "arg_names": ["nums"], "io_spec": [[[1, 2, 1], {"1": 2, "2": 1}], [[], {}]]}',
             "- For intel_8080, provide 3-4 register I/O pairs using 8-bit unsigned values (0..255), e.g.:",
@@ -307,15 +324,24 @@ def parse_extracted_spec(raw_text: str, valid_cartridges: Sequence[str]) -> Extr
     io_spec = obj.get("io_spec")
     if io_spec is None:
         io_spec = obj.get("io_examples")
-    if cart == "atmega328p":
-        if io_spec is None and isinstance(obj.get("registers"), Mapping):
+    sym_spec = obj.get("spec")
+    if io_spec is None and isinstance(sym_spec, Mapping) and sym_spec:
+        io_spec = {"spec": dict(sym_spec)}
+    elif io_spec is None and cart == "atmega328p":
+        if isinstance(obj.get("directives"), list) and obj["directives"]:
+            io_spec = {"directives": list(obj["directives"])}
+        elif isinstance(obj.get("registers"), Mapping) and obj["registers"]:
             io_spec = {"registers": dict(obj["registers"])}
+
+    if cart == "atmega328p":
         if not isinstance(io_spec, Mapping) or not io_spec:
             raise ValueError(
-                "'io_spec' for atmega328p must be a non-empty register dict object"
+                "'io_spec' for atmega328p must be a non-empty register/directive dict object"
             )
+    elif isinstance(io_spec, Mapping) and "spec" in io_spec and isinstance(io_spec["spec"], Mapping) and io_spec["spec"]:
+        pass
     elif not isinstance(io_spec, list) or not io_spec:
-        raise ValueError("'io_spec' must be a non-empty list of I/O pairs")
+        raise ValueError("'io_spec' must be a non-empty list of I/O pairs or a symbolic 'spec' object")
 
     fn_name = obj.get("fn_name")
     arg_name = obj.get("arg_name")
@@ -476,7 +502,10 @@ class OllamaBridge:
         )
 
     def _extract_spec(self, user_prompt: str, available: Sequence[str]) -> ExtractedSpec:
-        sys_prompt = build_extraction_system_prompt(available)
+        if "quintessa-router" in self.model.lower():
+            sys_prompt = build_compact_extraction_system_prompt(available)
+        else:
+            sys_prompt = build_extraction_system_prompt(available)
         messages = [
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt},
@@ -544,7 +573,11 @@ class OllamaBridge:
             return BridgeResult(spec=spec, report=None, swap_ms=None, narration=msg, error=msg)
 
         self.output_fn(f"Hot-swapped to cartridge={swapped_name} in {swap_ms:.2f} ms")
-        if spec.cartridge == "python_algo" and (spec.arg_types or spec.return_type):
+        if (
+            spec.cartridge == "python_algo"
+            and not isinstance(spec.io_spec, Mapping)
+            and (spec.arg_types or spec.return_type)
+        ):
             raw_io_json = json.dumps(
                 {
                     "io_examples": spec.io_spec,

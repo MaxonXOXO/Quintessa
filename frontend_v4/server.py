@@ -31,6 +31,7 @@ from scripts.ollama_bridge import (
     ExtractedSpec,
     _apply_requested_names,
     _resolve_algo_arg_names,
+    build_compact_extraction_system_prompt,
     build_extraction_system_prompt,
     build_narration_prompt,
     build_retry_hint,
@@ -49,27 +50,43 @@ def _is_loopback(url: str) -> bool:
 
 
 def _default_stream(chat_url: str, payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        chat_url,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     opener = (
         urllib.request.build_opener(urllib.request.ProxyHandler({}))
         if _is_loopback(chat_url)
         else urllib.request.build_opener()
     )
+
+    def _open(req_payload: dict[str, Any]):
+        body = json.dumps(req_payload).encode("utf-8")
+        req = urllib.request.Request(
+            chat_url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        return opener.open(req, timeout=180)
+
     try:
-        with opener.open(req, timeout=180) as resp:
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                yield json.loads(line)
+        resp_ctx = _open(payload)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400 and payload.get("think"):
+            fallback = dict(payload)
+            fallback.pop("think", None)
+            try:
+                resp_ctx = _open(fallback)
+            except urllib.error.URLError as exc2:
+                raise RuntimeError(f"Failed to contact Ollama at {chat_url}: {exc2}") from exc2
+        else:
+            raise RuntimeError(f"Failed to contact Ollama at {chat_url}: {exc}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Failed to contact Ollama at {chat_url}: {exc}") from exc
+
+    with resp_ctx as resp:
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            yield json.loads(line)
 
 
 def _check_ollama(base_url: str, model: str) -> dict[str, Any]:
@@ -160,13 +177,16 @@ class QuintessaV4App:
         """Execute 3-pass neuro-symbolic turn as structured SSE events."""
         t0 = time.perf_counter()
         available = list_cartridges()
-        sys_prompt = build_extraction_system_prompt(available)
+        if "quintessa-router" in self.model.lower():
+            sys_prompt = build_compact_extraction_system_prompt(available)
+        else:
+            sys_prompt = build_extraction_system_prompt(available)
         messages = [
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt},
         ]
 
-        yield {"type": "status", "text": "Gemma 4 is thinking & extracting spec..."}
+        yield {"type": "status", "text": f"{self.model} is extracting spec..."}
 
         # Pass 1: Spec Extraction with exposed thinking (+1 automatic retry on malformed JSON)
         raw_pass1 = ""

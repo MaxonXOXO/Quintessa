@@ -518,3 +518,42 @@ def test_retry_hint_is_cartridge_neutral() -> None:
     hint_generic = build_retry_hint("{broken", ValueError("syntax error"), valid)
     assert "intel_8080" not in hint_generic
     assert "python_algo" not in hint_generic
+
+
+def test_bridge_accepts_symbolic_specs_across_all_cartridges() -> None:
+    from scripts.ollama_bridge import (
+        build_compact_extraction_system_prompt,
+        parse_extracted_spec,
+    )
+
+    valid = ["python_core", "python_algo", "intel_8080", "atmega328p"]
+    compact_prompt = build_compact_extraction_system_prompt(valid)
+    assert "ZERO-MATH" in compact_prompt
+
+    s_core = parse_extracted_spec(
+        '{"cartridge": "python_core", "spec": {"op": "sum", "map": "x * x"}, "fn_name": "sum_sq", "arg_name": "nums"}',
+        valid,
+    )
+    assert s_core.cartridge == "python_core"
+    assert s_core.io_spec == {"spec": {"op": "sum", "map": "x * x"}}
+
+    s_algo = parse_extracted_spec(
+        '{"cartridge": "python_algo", "spec": {"kind": "two_sum"}, "fn_name": "two_sum", "arg_names": ["nums", "target"]}',
+        valid,
+    )
+    assert s_algo.cartridge == "python_algo"
+    assert s_algo.io_spec == {"spec": {"kind": "two_sum"}}
+
+    s_8080 = parse_extracted_spec(
+        '{"cartridge": "intel_8080", "spec": {"inputs": ["A"], "expr": {"A": "(-A) & 0xFF"}}}',
+        valid,
+    )
+    assert s_8080.cartridge == "intel_8080"
+    assert s_8080.io_spec == {"spec": {"inputs": ["A"], "expr": {"A": "(-A) & 0xFF"}}}
+
+    s_avr = parse_extracted_spec(
+        '{"cartridge": "atmega328p", "directives": ["I2C_100KHZ", "ADC_CH0"]}',
+        valid,
+    )
+    assert s_avr.cartridge == "atmega328p"
+    assert s_avr.io_spec == {"directives": ["I2C_100KHZ", "ADC_CH0"]}

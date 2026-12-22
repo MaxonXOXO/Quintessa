@@ -74,6 +74,62 @@ _PIN_HIGH_RULES: dict[str, AvrRuleID] = {
 }
 
 
+def _infer_canonical_features(regs: Mapping[str, int]) -> tuple[str, ...]:
+    """Derive canonical AvrVocab feature tokens from a simulated register bank."""
+    feats: list[str] = []
+    if regs.get("TWCR", 0) & 0x04:
+        feats.append("I2C_EN")
+        if regs.get("TWBR", 0) == 72:
+            feats.append("I2C_100KHZ")
+        elif regs.get("TWBR", 0) == 12:
+            feats.append("I2C_400KHZ")
+    if regs.get("ADCSRA", 0) & 0x80:
+        feats.append("ADC_EN")
+        ch = regs.get("ADMUX", 0) & 0x0F
+        if 0 <= ch <= 5:
+            feats.append(f"ADC_CH{ch}")
+        if (regs.get("ADCSRA", 0) & 0x07) == 0x07:
+            feats.append("ADC_PRESCALE_128")
+    if regs.get("TCCR0A", 0) & 0x80:
+        feats.append("PWM_FAST_OC0A")
+        if regs.get("DDRD", 0) & (1 << 6):
+            feats.append("PD6")
+        duty_map = {64: "DUTY_25", 128: "DUTY_50", 192: "DUTY_75"}
+        if regs.get("OCR0A", 0) in duty_map:
+            feats.append(duty_map[regs["OCR0A"]])
+    if regs.get("TCCR0A", 0) & 0x20:
+        feats.append("PWM_FAST_OC0B")
+        if regs.get("DDRD", 0) & (1 << 5):
+            feats.append("PD5")
+        duty_map = {64: "DUTY_25", 128: "DUTY_50", 192: "DUTY_75"}
+        if regs.get("OCR0B", 0) in duty_map:
+            feats.append(duty_map[regs["OCR0B"]])
+    if (regs.get("TCCR0B", 0) & 0x07) == 0x03:
+        feats.append("PRESCALE_64")
+    elif (regs.get("TCCR0B", 0) & 0x07) == 0x02:
+        feats.append("PRESCALE_8")
+    for port, ddr_k, port_k in (("PB", "DDRB", "PORTB"), ("PC", "DDRC", "PORTC"), ("PD", "DDRD", "PORTD")):
+        ddr = regs.get(ddr_k, 0)
+        prt = regs.get(port_k, 0)
+        for bit in range(8):
+            pin = f"{port}{bit}"
+            if ddr & (1 << bit):
+                if port == "PD" and bit == 6 and (regs.get("TCCR0A", 0) & 0x80):
+                    continue
+                if port == "PD" and bit == 5 and (regs.get("TCCR0A", 0) & 0x20):
+                    continue
+                if "GPIO_OUT" not in feats:
+                    feats.append("GPIO_OUT")
+                if (prt & (1 << bit)) and "GPIO_HIGH" not in feats:
+                    feats.append("GPIO_HIGH")
+                feats.append(pin)
+            elif prt & (1 << bit):
+                if "GPIO_IN_PULLUP" not in feats:
+                    feats.append("GPIO_IN_PULLUP")
+                feats.append(pin)
+    return tuple(dict.fromkeys(feats))
+
+
 def compile_avr_directives(spec: Mapping[str, Any]) -> tuple[tuple[tuple[str, int, int], ...], tuple[str, ...]]:
     """Deterministically compile high-level symbolic AVR directives into exact register bytes."""
     rules: list[AvrRuleID] = []
@@ -169,23 +225,64 @@ def compile_avr_directives(spec: Mapping[str, Any]) -> tuple[tuple[tuple[str, in
     if not rules:
         return (), ()
 
-    # Auto-add ADEN if any ADC directive was emitted without explicit enable
-    if any(AvrRuleID.ADMUX_CH0 <= r <= AvrRuleID.ADMUX_CH5 or r == AvrRuleID.ADMUX_REFS0 for r in rules):
+    # Implied-directive closure (hardware prerequisites)
+    if any(
+        AvrRuleID.ADMUX_CH0 <= r <= AvrRuleID.ADMUX_CH5
+        or r in (AvrRuleID.ADMUX_REFS0, AvrRuleID.ADCSRA_PRESCALE_128)
+        for r in rules
+    ):
         if AvrRuleID.ADCSRA_ADEN not in rules:
             rules.append(AvrRuleID.ADCSRA_ADEN)
 
+    if any(
+        r in (
+            AvrRuleID.TCCR0A_COM0A1,
+            AvrRuleID.OCR0A_64,
+            AvrRuleID.OCR0A_128,
+            AvrRuleID.OCR0A_192,
+        )
+        for r in rules
+    ):
+        for req in (AvrRuleID.DDRD_SET_PD6, AvrRuleID.TCCR0A_FAST_PWM, AvrRuleID.TCCR0A_COM0A1):
+            if req not in rules:
+                rules.append(req)
+
+    if any(
+        r in (
+            AvrRuleID.TCCR0A_COM0B1,
+            AvrRuleID.OCR0B_64,
+            AvrRuleID.OCR0B_128,
+            AvrRuleID.OCR0B_192,
+        )
+        for r in rules
+    ):
+        for req in (AvrRuleID.DDRD_SET_PD5, AvrRuleID.TCCR0A_FAST_PWM, AvrRuleID.TCCR0A_COM0B1):
+            if req not in rules:
+                rules.append(req)
+
+    if any(r in (AvrRuleID.TWBR_72_100KHZ, AvrRuleID.TWBR_12_400KHZ) for r in rules):
+        if AvrRuleID.TWCR_TWEN not in rules:
+            rules.append(AvrRuleID.TWCR_TWEN)
+
     from cartridges.atmega328p.rules import REGISTER_NAMES
+    from cartridges.atmega328p.verifier import check_hardware_invariants
 
     regs: dict[str, int] = {name: 0 for name in REGISTER_NAMES}
     seen_rules: set[AvrRuleID] = set()
+    ordered_rules: list[AvrRuleID] = []
     for r in rules:
         if r not in seen_rules:
             apply_rule_to_registers(regs, r)
             seen_rules.add(r)
+            ordered_rules.append(r)
+
+    hw_errors = check_hardware_invariants(regs, ordered_rules)
+    if hw_errors:
+        raise ValueError("; ".join(hw_errors))
 
     constraints = tuple((name, 0xFF, val) for name, val in sorted(regs.items()) if val != 0)
-    dedup_feats = tuple(dict.fromkeys(features))
-    return constraints, dedup_feats
+    canonical_feats = _infer_canonical_features(regs)
+    return constraints, canonical_feats
 
 
 _DIRECTIVE_KEYS: frozenset[str] = frozenset(
@@ -311,12 +408,17 @@ class Atmega328pCartridge(Cartridge):
 
         if "registers" in parsed and isinstance(parsed["registers"], Mapping):
             constraints = normalize_constraints(parsed["registers"])
-            features = tuple(str(f) for f in parsed.get("features", ()))
+            raw_feats = tuple(str(f) for f in parsed.get("features", ()))
+            if not raw_feats:
+                reg_map = {r: v for r, _m, v in constraints}
+                raw_feats = _infer_canonical_features(reg_map)
+            features = raw_feats
         elif any(k in parsed for k in _DIRECTIVE_KEYS):
             constraints, features = compile_avr_directives(parsed)
         else:
             constraints = normalize_constraints(parsed)
-            features = ()
+            reg_map = {r: v for r, _m, v in constraints}
+            features = _infer_canonical_features(reg_map)
 
         if not constraints:
             raise ValueError("ATmega328P spec must specify at least one register constraint")

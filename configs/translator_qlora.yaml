@@ -1,0 +1,46 @@
+# Hyperparameters for Qwen2.5-Coder-1.5B-Instruct Quintessa Translator LoRA/QLoRA
+
+model:
+  base_model: "Qwen/Qwen2.5-Coder-1.5B-Instruct"
+  max_seq_len: 560
+  load_in_4bit: false          # false = native bf16 LoRA (ideal for RTX 3060 Ti on Windows); true = 4-bit QLoRA (Colab T4)
+  gradient_checkpointing: true
+
+lora:
+  rank: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+
+training:
+  epochs: 3
+  batch_size: 2
+  grad_accum_steps: 8          # effective batch size = 16
+  lr: 2.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  max_grad_norm: 1.0
+  log_every: 20
+  eval_every: 100
+  seed: 42
+
+data:
+  train_path: "data/translator_sft_train.jsonl"
+  val_path: "data/translator_sft_val.jsonl"
+  num_per_cartridge: 1000
+  num_oos: 400
+  num_pass3: 400
+  val_fraction: 0.1
+
+export:
+  adapter_dir: "checkpoints/translator_lora"
+  merged_dir: "checkpoints/translator_merged"
+  ollama_model_name: "quintessa-router:1.5b"
+  modelfile_path: "checkpoints/Modelfile.quintessa-router"

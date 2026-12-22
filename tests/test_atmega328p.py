@@ -178,8 +178,10 @@ def test_parse_spec_symbolic_directives_compile_exact_bytes() -> None:
     spec_list = cart.parse_spec(
         '{"directives": ["I2C_100KHZ", "ADC_AVCC", "ADC_CH0", "ADC_PRESCALE_128"]}'
     )
-    c_map = {reg: val for reg, _mask, val in cart.initial_state(spec_list).constraints}
+    st_list = cart.initial_state(spec_list)
+    c_map = {reg: val for reg, _mask, val in st_list.constraints}
     assert c_map == {"ADCSRA": 135, "ADMUX": 64, "TWBR": 72, "TWCR": 4}
+    assert st_list.features == ("I2C_EN", "I2C_100KHZ", "ADC_EN", "ADC_CH0", "ADC_PRESCALE_128")
 
     spec_kw = cart.parse_spec(
         '{"i2c_khz": 100, "adc_channel": 0, "adc_ref": "AVCC", "adc_prescaler": 128}'
@@ -231,3 +233,35 @@ def test_mcts_smoke_on_avr_state() -> None:
     res_batch = mcts.search_batch([state], num_simulations=8, batch_predict_fn=_uniform_batch)
     assert len(res_batch) == 1
     assert res_batch[0].simulations_run >= 1
+
+
+def test_avr_implied_directive_closure_and_conflict_rejection() -> None:
+    cart = load_cartridge("atmega328p")
+
+    # HIGH_PB5 -> auto-adds OUT_PB5 (DDRB |= 1<<5); ADC_CH0 -> auto-adds ADC_EN (ADCSRA |= 1<<7)
+    spec_combo = cart.parse_spec('{"directives": ["HIGH_PB5", "ADC_CH0", "ADC_AVCC", "ADC_PRESCALE_128"]}')
+    regs_combo = {r: v for r, _m, v in spec_combo.constraints}
+    assert regs_combo["DDRB"] == 32
+    assert regs_combo["PORTB"] == 32
+    assert regs_combo["ADMUX"] == 64
+    assert regs_combo["ADCSRA"] == 135
+
+    # PWM_FAST_OC0A / OC0A_DUTY_50 -> auto-adds OUT_PD6 (DDRD |= 1<<6) and TCCR0A Fast PWM + COM0A1
+    spec_pwm = cart.parse_spec('{"directives": ["OC0A_DUTY_50", "PRESCALE_64"]}')
+    regs_pwm = {r: v for r, _m, v in spec_pwm.constraints}
+    assert regs_pwm["DDRD"] == 64
+    assert regs_pwm["TCCR0A"] == 131
+    assert regs_pwm["OCR0A"] == 128
+    assert regs_pwm["TCCR0B"] == 3
+
+    # PULLUP_PD2 must NOT set DDRD bit 2 (remains input)
+    spec_pullup = cart.parse_spec('{"directives": ["PULLUP_PD2"]}')
+    regs_pullup = {r: v for r, _m, v in spec_pullup.constraints}
+    assert regs_pullup.get("DDRD", 0) & (1 << 2) == 0
+    assert regs_pullup["PORTD"] & (1 << 2) != 0
+
+    # Conflicts after closure must raise ValueError
+    with pytest.raises(ValueError, match="conflict"):
+        cart.parse_spec('{"directives": ["I2C_100KHZ", "ADC_CH4"]}')
+    with pytest.raises(ValueError, match="conflict"):
+        cart.parse_spec('{"directives": ["PWM_FAST_OC0A", "HIGH_PD6"]}')

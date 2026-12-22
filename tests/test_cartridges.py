@@ -251,3 +251,30 @@ def test_solve_local_cartridge_cli_flags(capsys: pytest.CaptureFixture[str]) -> 
     assert "python_core" in out
     assert "vocab=72" in out
     assert "rules=28" in out
+
+
+def test_python_core_symbolic_pipeline_spec_and_safety() -> None:
+    cart = load_cartridge("python_core")
+
+    spec_sq = cart.parse_spec('{"spec": {"op": "sum", "map": "x * x"}}')
+    assert len(spec_sq.io_examples) == 5
+    for (xs,), out in spec_sq.io_examples:
+        assert out == sum(x * x for x in xs)
+
+    spec_ev = cart.parse_spec('{"spec": {"op": "filter", "filter": "x % 2 == 0"}}')
+    assert any(xs == [] and out == [] for (xs,), out in spec_ev.io_examples)
+    for (xs,), out in spec_ev.io_examples:
+        assert out == [x for x in xs if x % 2 == 0]
+
+    spec_max = cart.parse_spec('{"spec": {"op": "max"}}')
+    assert not all(xs[0] == out for (xs,), out in spec_max.io_examples)
+
+    # Raw pass-through still works identically
+    raw = cart.parse_spec('[[[1, 2, 3], 6], [[], 0]]')
+    assert raw.io_examples == ((([1, 2, 3],), 6), (([],), 0))
+
+    # Reject unsafe AST expressions
+    with pytest.raises(ValueError):
+        cart.parse_spec('{"spec": {"op": "map", "map": "__import__(\\"os\\").system(\\"echo hi\\")"}}')
+    with pytest.raises(ValueError):
+        cart.parse_spec('{"spec": {"op": "filter", "filter": "x.bit_length() > 0"}}')
