@@ -116,6 +116,7 @@ class LocalSolver:
         self.raw_names = bool(raw_names)
         self.active_adapter_path: str | None = None
         self._adapter_cache: dict[tuple[str, str | None], Any] = {}
+        self._is_adapter_cache: dict[str, bool] = {}
         self._active_swap_key: tuple[str, str | None] | None = None
         self.model_cfg = ModelConfig.from_yaml(config_path)
         base = SearchConfig.from_yaml(config_path)
@@ -143,11 +144,15 @@ class LocalSolver:
     ) -> str | None:
         if adapter_path is not None:
             return str(Path(adapter_path))
-        if (
-            cart.manifest.default_adapter_path is not None
-            and is_adapter_checkpoint(cart.manifest.default_adapter_path)
-        ):
-            return str(Path(cart.manifest.default_adapter_path))
+        default_path = cart.manifest.default_adapter_path
+        if default_path is not None:
+            key = str(Path(default_path))
+            is_adapter = self._is_adapter_cache.get(key)
+            if is_adapter is None:
+                is_adapter = is_adapter_checkpoint(default_path)
+                self._is_adapter_cache[key] = is_adapter
+            if is_adapter:
+                return key
         return None
 
     def _apply_adapter_for_cartridge(

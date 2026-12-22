@@ -499,3 +499,22 @@ def test_bridge_routes_atmega328p_and_four_way_swap_sequence() -> None:
     assert "atmega328p" in build_extraction_system_prompt(
         ["python_core", "python_algo", "intel_8080", "atmega328p"]
     )
+
+
+def test_retry_hint_is_cartridge_neutral() -> None:
+    from scripts.ollama_bridge import build_retry_hint
+
+    valid = ["python_core", "python_algo", "intel_8080", "atmega328p"]
+    # Mentioning python_algo must NOT inject intel_8080 examples
+    hint_algo = build_retry_hint(
+        '{"cartridge": "python_algo", "io_spec": [bad',
+        ValueError("syntax error"),
+        valid,
+    )
+    assert "python_algo" in hint_algo
+    assert "intel_8080" not in hint_algo
+
+    # Unknown cartridge stays completely neutral
+    hint_generic = build_retry_hint("{broken", ValueError("syntax error"), valid)
+    assert "intel_8080" not in hint_generic
+    assert "python_algo" not in hint_generic

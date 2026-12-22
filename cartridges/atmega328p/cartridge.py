@@ -19,12 +19,190 @@ from cartridges.atmega328p.generator import (
     AvrProblemSpec,
     ProceduralAvrGenerator,
 )
-from cartridges.atmega328p.rules import AvrRuleID
+from cartridges.atmega328p.rules import AvrRuleID, apply_rule_to_registers
 from cartridges.atmega328p.state import AvrSynthesisState
 from cartridges.atmega328p.tokenizer import encode_avr_state
 from cartridges.atmega328p.verifier import normalize_constraints, verify_avr_program
 
 _MANIFEST_PATH = Path(__file__).resolve().parent / "manifest.json"
+
+_DIRECTIVE_TO_RULES: dict[str, tuple[AvrRuleID, ...]] = {
+    "I2C_100KHZ": (AvrRuleID.TWBR_72_100KHZ, AvrRuleID.TWCR_TWEN),
+    "I2C_400KHZ": (AvrRuleID.TWBR_12_400KHZ, AvrRuleID.TWCR_TWEN),
+    "I2C_EN": (AvrRuleID.TWCR_TWEN,),
+    "ADC_AVCC": (AvrRuleID.ADMUX_REFS0,),
+    "ADC_EN": (AvrRuleID.ADCSRA_ADEN,),
+    "ADC_PRESCALE_128": (AvrRuleID.ADCSRA_PRESCALE_128,),
+    "ADC_CH0": (AvrRuleID.ADMUX_CH0,),
+    "ADC_CH1": (AvrRuleID.ADMUX_CH1,),
+    "ADC_CH2": (AvrRuleID.ADMUX_CH2,),
+    "ADC_CH3": (AvrRuleID.ADMUX_CH3,),
+    "ADC_CH4": (AvrRuleID.ADMUX_CH4,),
+    "ADC_CH5": (AvrRuleID.ADMUX_CH5,),
+    "PWM_FAST_OC0A": (AvrRuleID.DDRD_SET_PD6, AvrRuleID.TCCR0A_FAST_PWM, AvrRuleID.TCCR0A_COM0A1),
+    "PWM_FAST_OC0B": (AvrRuleID.DDRD_SET_PD5, AvrRuleID.TCCR0A_FAST_PWM, AvrRuleID.TCCR0A_COM0B1),
+    "OC0A_DUTY_25": (AvrRuleID.OCR0A_64,),
+    "OC0A_DUTY_50": (AvrRuleID.OCR0A_128,),
+    "OC0A_DUTY_75": (AvrRuleID.OCR0A_192,),
+    "OC0B_DUTY_25": (AvrRuleID.OCR0B_64,),
+    "OC0B_DUTY_50": (AvrRuleID.OCR0B_128,),
+    "OC0B_DUTY_75": (AvrRuleID.OCR0B_192,),
+    "PRESCALE_64": (AvrRuleID.TCCR0B_PRESCALE_64,),
+    "PRESCALE_8": (AvrRuleID.TCCR0B_PRESCALE_8,),
+}
+
+_PIN_OUTPUT_RULES: dict[str, AvrRuleID] = {
+    "PB0": AvrRuleID.DDRB_SET_PB0, "PB1": AvrRuleID.DDRB_SET_PB1,
+    "PB2": AvrRuleID.DDRB_SET_PB2, "PB3": AvrRuleID.DDRB_SET_PB3,
+    "PB4": AvrRuleID.DDRB_SET_PB4, "PB5": AvrRuleID.DDRB_SET_PB5,
+    "PC0": AvrRuleID.DDRC_SET_PC0, "PC1": AvrRuleID.DDRC_SET_PC1,
+    "PC2": AvrRuleID.DDRC_SET_PC2, "PC3": AvrRuleID.DDRC_SET_PC3,
+    "PC4": AvrRuleID.DDRC_SET_PC4, "PC5": AvrRuleID.DDRC_SET_PC5,
+    "PD2": AvrRuleID.DDRD_SET_PD2, "PD5": AvrRuleID.DDRD_SET_PD5,
+    "PD6": AvrRuleID.DDRD_SET_PD6, "PD7": AvrRuleID.DDRD_SET_PD7,
+}
+
+_PIN_HIGH_RULES: dict[str, AvrRuleID] = {
+    "PB0": AvrRuleID.PORTB_SET_PB0, "PB1": AvrRuleID.PORTB_SET_PB1,
+    "PB2": AvrRuleID.PORTB_SET_PB2, "PB3": AvrRuleID.PORTB_SET_PB3,
+    "PB4": AvrRuleID.PORTB_SET_PB4, "PB5": AvrRuleID.PORTB_SET_PB5,
+    "PC0": AvrRuleID.PORTC_SET_PC0, "PC1": AvrRuleID.PORTC_SET_PC1,
+    "PC2": AvrRuleID.PORTC_SET_PC2, "PC3": AvrRuleID.PORTC_SET_PC3,
+    "PC4": AvrRuleID.PORTC_SET_PC4, "PC5": AvrRuleID.PORTC_SET_PC5,
+    "PD2": AvrRuleID.PORTD_SET_PD2, "PD5": AvrRuleID.PORTD_SET_PD5,
+    "PD6": AvrRuleID.PORTD_SET_PD6, "PD7": AvrRuleID.PORTD_SET_PD7,
+}
+
+
+def compile_avr_directives(spec: Mapping[str, Any]) -> tuple[tuple[tuple[str, int, int], ...], tuple[str, ...]]:
+    """Deterministically compile high-level symbolic AVR directives into exact register bytes."""
+    rules: list[AvrRuleID] = []
+    features: list[str] = []
+
+    raw_directives = spec.get("directives")
+    if isinstance(raw_directives, list):
+        for item in raw_directives:
+            key = str(item).strip().upper()
+            if key in _DIRECTIVE_TO_RULES:
+                rules.extend(_DIRECTIVE_TO_RULES[key])
+                features.append(key)
+            elif key.startswith("OUT_") and key[4:] in _PIN_OUTPUT_RULES:
+                pin = key[4:]
+                rules.append(_PIN_OUTPUT_RULES[pin])
+                features.extend(["GPIO_OUT", pin])
+            elif key.startswith("HIGH_") and key[5:] in _PIN_HIGH_RULES:
+                pin = key[5:]
+                rules.append(_PIN_OUTPUT_RULES[pin])
+                rules.append(_PIN_HIGH_RULES[pin])
+                features.extend(["GPIO_OUT", "GPIO_HIGH", pin])
+            elif key.startswith("PULLUP_") and key[7:] in _PIN_HIGH_RULES:
+                pin = key[7:]
+                if pin == "PD2":
+                    rules.append(AvrRuleID.DDRD_CLR_PD2)
+                elif pin == "PB0":
+                    rules.append(AvrRuleID.DDRB_CLR_PB0)
+                rules.append(_PIN_HIGH_RULES[pin])
+                features.extend(["GPIO_IN_PULLUP", pin])
+
+    # Structured keyword directives (e.g., {"i2c_khz": 100, "adc_channel": 0, ...})
+    i2c_khz = spec.get("i2c_khz")
+    if i2c_khz == 100:
+        rules.extend(_DIRECTIVE_TO_RULES["I2C_100KHZ"])
+        features.extend(["I2C_EN", "I2C_100KHZ"])
+    elif i2c_khz == 400:
+        rules.extend(_DIRECTIVE_TO_RULES["I2C_400KHZ"])
+        features.extend(["I2C_EN", "I2C_400KHZ"])
+
+    if "adc_channel" in spec and spec["adc_channel"] is not None:
+        ch = int(spec["adc_channel"])
+        if 0 <= ch <= 5:
+            rules.append(AvrRuleID.ADCSRA_ADEN)
+            rules.append(AvrRuleID(int(AvrRuleID.ADMUX_CH0) + ch))
+            features.extend(["ADC_EN", f"ADC_CH{ch}"])
+    if str(spec.get("adc_ref", "")).upper() == "AVCC":
+        rules.append(AvrRuleID.ADMUX_REFS0)
+        features.append("ADC_AVCC")
+    if spec.get("adc_prescaler") == 128:
+        rules.append(AvrRuleID.ADCSRA_PRESCALE_128)
+        features.append("ADC_PRESCALE_128")
+
+    for ch_key, base_key, duty_prefix in (
+        ("pwm_oc0a_duty", "PWM_FAST_OC0A", "OC0A_DUTY_"),
+        ("pwm_oc0b_duty", "PWM_FAST_OC0B", "OC0B_DUTY_"),
+    ):
+        if ch_key in spec and spec[ch_key] is not None:
+            duty = int(spec[ch_key])
+            dk = f"{duty_prefix}{duty}"
+            if dk in _DIRECTIVE_TO_RULES:
+                rules.extend(_DIRECTIVE_TO_RULES[base_key])
+                rules.extend(_DIRECTIVE_TO_RULES[dk])
+                features.extend([base_key, f"DUTY_{duty}"])
+
+    if spec.get("pwm_prescaler") == 64:
+        rules.append(AvrRuleID.TCCR0B_PRESCALE_64)
+        features.append("PRESCALE_64")
+    elif spec.get("pwm_prescaler") == 8:
+        rules.append(AvrRuleID.TCCR0B_PRESCALE_8)
+        features.append("PRESCALE_8")
+
+    for pin in spec.get("outputs", ()) or ():
+        p = str(pin).upper()
+        if p in _PIN_OUTPUT_RULES:
+            rules.append(_PIN_OUTPUT_RULES[p])
+            features.extend(["GPIO_OUT", p])
+    for pin in spec.get("high", ()) or ():
+        p = str(pin).upper()
+        if p in _PIN_HIGH_RULES:
+            rules.append(_PIN_OUTPUT_RULES[p])
+            rules.append(_PIN_HIGH_RULES[p])
+            features.extend(["GPIO_OUT", "GPIO_HIGH", p])
+    for pin in spec.get("pullups", ()) or ():
+        p = str(pin).upper()
+        if p == "PD2":
+            rules.append(AvrRuleID.DDRD_CLR_PD2)
+        elif p == "PB0":
+            rules.append(AvrRuleID.DDRB_CLR_PB0)
+        if p in _PIN_HIGH_RULES:
+            rules.append(_PIN_HIGH_RULES[p])
+            features.extend(["GPIO_IN_PULLUP", p])
+
+    if not rules:
+        return (), ()
+
+    # Auto-add ADEN if any ADC directive was emitted without explicit enable
+    if any(AvrRuleID.ADMUX_CH0 <= r <= AvrRuleID.ADMUX_CH5 or r == AvrRuleID.ADMUX_REFS0 for r in rules):
+        if AvrRuleID.ADCSRA_ADEN not in rules:
+            rules.append(AvrRuleID.ADCSRA_ADEN)
+
+    from cartridges.atmega328p.rules import REGISTER_NAMES
+
+    regs: dict[str, int] = {name: 0 for name in REGISTER_NAMES}
+    seen_rules: set[AvrRuleID] = set()
+    for r in rules:
+        if r not in seen_rules:
+            apply_rule_to_registers(regs, r)
+            seen_rules.add(r)
+
+    constraints = tuple((name, 0xFF, val) for name, val in sorted(regs.items()) if val != 0)
+    dedup_feats = tuple(dict.fromkeys(features))
+    return constraints, dedup_feats
+
+
+_DIRECTIVE_KEYS: frozenset[str] = frozenset(
+    {
+        "directives",
+        "i2c_khz",
+        "adc_channel",
+        "adc_ref",
+        "adc_prescaler",
+        "pwm_oc0a_duty",
+        "pwm_oc0b_duty",
+        "pwm_prescaler",
+        "outputs",
+        "high",
+        "pullups",
+    }
+)
 
 
 def _extract_constraints_and_features(
@@ -134,6 +312,8 @@ class Atmega328pCartridge(Cartridge):
         if "registers" in parsed and isinstance(parsed["registers"], Mapping):
             constraints = normalize_constraints(parsed["registers"])
             features = tuple(str(f) for f in parsed.get("features", ()))
+        elif any(k in parsed for k in _DIRECTIVE_KEYS):
+            constraints, features = compile_avr_directives(parsed)
         else:
             constraints = normalize_constraints(parsed)
             features = ()

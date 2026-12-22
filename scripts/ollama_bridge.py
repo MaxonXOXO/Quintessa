@@ -91,7 +91,7 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
             '1) python_core: {"cartridge": "python_core", "io_spec": [...], "fn_name": "<snake_case>", "arg_name": "nums"}',
             '2) python_algo: {"cartridge": "python_algo", "arg_types": ["list[int]", "int"], "return_type": "list[int]", "io_spec": [...], "fn_name": "<snake_case>", "arg_names": ["nums", "target"]}',
             '3) intel_8080:  {"cartridge": "intel_8080", "io_spec": [...]}',
-            '4) atmega328p:  {"cartridge": "atmega328p", "io_spec": {"registers": {"DDRB": 32, "PORTB": 32}}}',
+            '4) atmega328p:  {"cartridge": "atmega328p", "io_spec": {"directives": ["I2C_100KHZ", "ADC_AVCC", "ADC_CH0", "ADC_PRESCALE_128"]}}',
             '5) Out-of-scope: {"cartridge": "none", "reason": "<short reason>"}',
             "",
             "Strict spec-hygiene rules:",
@@ -110,10 +110,12 @@ def build_extraction_system_prompt(cartridge_names: Sequence[str] | None = None)
             '  {"cartridge": "python_algo", "arg_types": ["list[int]"], "return_type": "dict[int, int]", "fn_name": "count_frequencies", "arg_names": ["nums"], "io_spec": [[[1, 2, 1], {"1": 2, "2": 1}], [[], {}]]}',
             "- For intel_8080, provide 3-4 register I/O pairs using 8-bit unsigned values (0..255), e.g.:",
             '  [[{"A": 5, "B": 3}, {"A": 8}], [{"A": 10, "B": 2}, {"A": 12}], [{"A": 250, "B": 10}, {"A": 4}]]',
-            "- For atmega328p, io_spec is a JSON object mapping register names to exact bytes or {mask, value} objects:",
-            '  {"registers": {"DDRB": 32, "PORTB": 32}} or {"DDRB": {"mask": 32, "value": 32}}.',
-            "  Key ATmega328P bit values: PB5=32, PD6=64, PD5=32, TWEN=4, TWBR=72 (100kHz) / 12 (400kHz),",
-            "  REFS0=64, ADEN=128, ADPS2|1|0=7 (/128), WGM01|00=3 (Fast PWM), COM0A1=128, COM0B1=32, CS01|00=3 (/64).",
+            "- For atmega328p, PREFER high-level symbolic directives instead of hand-computing register bytes:",
+            '  {"directives": ["I2C_100KHZ", "ADC_AVCC", "ADC_CH0", "ADC_PRESCALE_128"]}',
+            '  or structured keys {"i2c_khz": 100, "adc_channel": 0, "adc_ref": "AVCC", "adc_prescaler": 128, "pwm_oc0a_duty": 50, "pwm_prescaler": 64, "outputs": ["PB5"], "high": ["PB5"], "pullups": ["PD2"]}.',
+            "  Available directives: I2C_100KHZ, I2C_400KHZ, ADC_AVCC, ADC_EN, ADC_PRESCALE_128, ADC_CH0..ADC_CH5,",
+            "  PWM_FAST_OC0A, PWM_FAST_OC0B, OC0A_DUTY_25/50/75, OC0B_DUTY_25/50/75, PRESCALE_64, PRESCALE_8, OUT_<PIN>, HIGH_<PIN>, PULLUP_<PIN>.",
+            '  Raw {"registers": {"DDRB": 32, "PORTB": 32}} is also supported if needed.',
             "- If the request is outside the supported cartridges (e.g., SQL, HTML, English essay, floats, strings),",
             '  return {"cartridge": "none", "reason": "..."}.',
             '- All JSON object keys MUST be double-quoted strings (e.g. {"1": 2}); the verifier automatically converts integer-string keys to int.',
@@ -414,6 +416,25 @@ def _apply_requested_names(
         return code_str
 
 
+def build_retry_hint(raw_output: str, error: Exception, valid_cartridges: Sequence[str]) -> str:
+    """Build a cartridge-neutral JSON retry hint tailored only to the cartridge mentioned."""
+    matched_cart: str | None = None
+    for name in valid_cartridges:
+        if f'"{name}"' in raw_output or f"'{name}'" in raw_output or name in raw_output:
+            matched_cart = name
+            break
+    if matched_cart is not None:
+        return (
+            f"Your previous output could not be parsed ({error}). "
+            f"Keep cartridge={matched_cart!r} unchanged and reply with ONLY a valid JSON object "
+            "fixing the syntax error."
+        )
+    return (
+        f"Your previous output could not be parsed ({error}). "
+        "Reply with ONLY a valid JSON object following the schema, keeping the same intended cartridge."
+    )
+
+
 class OllamaBridge:
     """Coordinates Pass 1 (Gemma 4), Pass 2 (Quintessa hot-swap + MCTS), and Pass 3."""
 
@@ -469,11 +490,7 @@ class OllamaBridge:
                 {"role": "assistant", "content": raw},
                 {
                     "role": "user",
-                    "content": (
-                        f"Your previous output could not be parsed ({first_err}). "
-                        "Reply with ONLY a valid JSON object following the schema. "
-                        "Use nested [in_regs, out_regs] pairs for intel_8080 and double-check all arithmetic in io_spec."
-                    ),
+                    "content": build_retry_hint(raw, first_err, available),
                 },
             ]
             raw_retry = self._call_chat(retry_messages, json_mode=True)

@@ -204,7 +204,10 @@ class PythonAlgoCartridge(Cartridge):
         if not text:
             raise ValueError("No python_algo specification provided")
 
-        def _norm_pair(pair: Any) -> tuple[tuple[Any, ...], Any]:
+        def _norm_pair(
+            pair: Any,
+            expected_arity: int | None = None,
+        ) -> tuple[tuple[Any, ...], Any]:
             if isinstance(pair, Mapping):
                 if "input" not in pair or "output" not in pair:
                     raise ValueError("JSON object pairs require 'input' and 'output' keys")
@@ -213,8 +216,24 @@ class PythonAlgoCartridge(Cartridge):
                     return tuple(_coerce_int_dict_keys(x) for x in inp), _coerce_int_dict_keys(out)
                 return (_coerce_int_dict_keys(inp),), _coerce_int_dict_keys(out)
             if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                # Normalize flat multi-arg tuple: [arg0, arg1, ..., expected_output]
+                if expected_arity is not None and len(pair) == expected_arity + 1 and expected_arity >= 2:
+                    return (
+                        tuple(_coerce_int_dict_keys(x) for x in pair[:-1]),
+                        _coerce_int_dict_keys(pair[-1]),
+                    )
                 if len(pair) == 2:
                     inp, out = pair
+                    if (
+                        expected_arity is not None
+                        and expected_arity >= 2
+                        and isinstance(inp, (list, tuple))
+                        and len(inp) == expected_arity
+                    ):
+                        return (
+                            tuple(_coerce_int_dict_keys(x) for x in inp),
+                            _coerce_int_dict_keys(out),
+                        )
                     return (_coerce_int_dict_keys(inp),), _coerce_int_dict_keys(out)
                 return (
                     tuple(_coerce_int_dict_keys(x) for x in pair[:-1]),
@@ -227,8 +246,10 @@ class PythonAlgoCartridge(Cartridge):
         else:
             parsed = json.loads(text)
             if isinstance(parsed, Mapping) and "io_examples" in parsed:
-                raw_io = [_norm_pair(p) for p in parsed["io_examples"]]
-                arg_types = tuple(parsed.get("arg_types") or (_infer_type_str(a) for a in raw_io[0][0]))
+                raw_arg_types = tuple(parsed.get("arg_types") or ())
+                expected_arity = len(raw_arg_types) if raw_arg_types else None
+                raw_io = [_norm_pair(p, expected_arity=expected_arity) for p in parsed["io_examples"]]
+                arg_types = raw_arg_types or tuple(_infer_type_str(a) for a in raw_io[0][0])
                 return_type = str(parsed.get("return_type") or _infer_type_str(raw_io[0][1]))
                 constants = tuple(int(c) for c in parsed.get("constants", ()))
                 is_dict_ret = return_type.replace(" ", "").lower().startswith("dict")

@@ -33,6 +33,7 @@ from scripts.ollama_bridge import (
     _resolve_algo_arg_names,
     build_extraction_system_prompt,
     build_narration_prompt,
+    build_retry_hint,
     parse_extracted_spec,
 )
 from scripts.solve_local import LocalSolver, SolveReport
@@ -190,11 +191,7 @@ class QuintessaV4App:
                 {"role": "assistant", "content": raw_pass1},
                 {
                     "role": "user",
-                    "content": (
-                        f"Your previous output could not be parsed ({first_err}). "
-                        "Reply with ONLY a valid JSON object following the schema. "
-                        "Use nested [in_regs, out_regs] pairs for intel_8080 and double-check arithmetic."
-                    ),
+                    "content": build_retry_hint(raw_pass1, first_err or ValueError("invalid JSON"), available),
                 },
             ]
             raw_retry = ""

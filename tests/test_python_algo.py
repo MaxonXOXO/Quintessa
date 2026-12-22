@@ -321,3 +321,14 @@ def test_python_algo_parse_spec_coerces_json_string_dict_keys() -> None:
     spec_in = cart.parse_spec(raw_in)
     assert spec_in.io_examples[0][0][0] == {3: 10, -1: 5}
     assert all(type(k) is int for k in spec_in.io_examples[0][0][0].keys())
+
+
+def test_python_algo_parse_spec_normalizes_flat_multi_arg_tuples() -> None:
+    cart = load_cartridge("python_algo")
+    raw = (
+        '{"io_examples": [[[2, 7, 11, 15], 9, [0, 1]], [[1, 2, 3], 10, []]], '
+        '"arg_types": ["list[int]", "int"], "return_type": "list[int]"}'
+    )
+    spec = cart.parse_spec(raw)
+    assert spec.io_examples[0] == (([2, 7, 11, 15], 9), [0, 1])
+    assert spec.io_examples[1] == (([1, 2, 3], 10), [])

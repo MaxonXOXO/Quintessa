@@ -173,6 +173,21 @@ def test_parse_spec_exact_and_bitmask() -> None:
     assert ("DDRB", 32, 32) in st2.constraints
 
 
+def test_parse_spec_symbolic_directives_compile_exact_bytes() -> None:
+    cart = load_cartridge("atmega328p")
+    spec_list = cart.parse_spec(
+        '{"directives": ["I2C_100KHZ", "ADC_AVCC", "ADC_CH0", "ADC_PRESCALE_128"]}'
+    )
+    c_map = {reg: val for reg, _mask, val in cart.initial_state(spec_list).constraints}
+    assert c_map == {"ADCSRA": 135, "ADMUX": 64, "TWBR": 72, "TWCR": 4}
+
+    spec_kw = cart.parse_spec(
+        '{"i2c_khz": 100, "adc_channel": 0, "adc_ref": "AVCC", "adc_prescaler": 128}'
+    )
+    c_map2 = {reg: val for reg, _mask, val in cart.initial_state(spec_kw).constraints}
+    assert c_map2 == {"ADCSRA": 135, "ADMUX": 64, "TWBR": 72, "TWCR": 4}
+
+
 def test_procedural_avr_generator_unique_and_exclude_tasks() -> None:
     proc = ProceduralAvrGenerator(seed=1337)
     problems = proc.generate(count=10, exclude_tasks={"led_output_pb5", "i2c_master_100khz"})
