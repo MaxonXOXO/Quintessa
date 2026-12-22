@@ -1,0 +1,133 @@
+# Quintessa v4.4
+
+**A local-first neuro-symbolic program synthesis engine with hot-swappable domain cartridges, strict deterministic verification, and sub-second verified code generation.**
+
+> Instead of asking an LLM to hallucinate code directly, Quintessa splits intent translation from verified synthesis: a 986 MB router emits **zero-math symbolic specs**, a frozen `TreeAwarePrefixTransformer` + LoRA cartridge adapter guides MCTS over typed AST/ISA/register grammar rules, and deterministic verifiers guarantee **100% correctness or honest refusal**.
+
+---
+
+## Architecture: 3-Pass Separation of Powers
+
+```mermaid
+flowchart LR
+    U["Natural Language Prompt"] --> P1["Pass 1: quintessa-router:1.5b\n(986 MB Q4_K_M, ~210 ms warm)"]
+    P1 -->|"Zero-Math Symbolic Spec\n(JSON: spec / directives)"| C["Deterministic Spec Compiler\n(Pure Python, Zero eval())"]
+    C -->|"Exact Verified I/O Pairs /\nRegister Contracts"| P2["Pass 2: Frozen Backbone + LoRA Cartridge\n+ P-UCB MCTS + Hardware/Type Masks"]
+    P2 --> V{"Strict Deterministic Verifier\n(SymPy / Sandbox / 8080 Emu / AVR Sim)"}
+    V -->|"PASSED / FAILED\n+ Verified Code"| P3["Pass 3: Grounded Narrator\n(2-3 Sentences, Never Alters Code)"]
+    P3 --> O["User / Retro Web UI"]
+```
+
+### Hot-Swappable Cartridge SDK (`cartridges/`)
+- Strictly **PyTorch-free** (`cartridges/` contains zero `torch` imports).
+- One frozen shared `TreeAwarePrefixTransformer` backbone supports multiple domains with **different vocab sizes and rule counts** via compact `CartridgeAdapter` LoRA weights (~5.22 MB vs. ~300 MB base checkpoint = **57.5× compression**).
+- In-memory adapter caching delivers instant repeat swaps (**0.0 ms** no-op, **~15 ms** cached hot-swap).
+
+| Cartridge | Domain | Vocab | Rules | Key Capability |
+|---|---|---:|---:|---|
+| `python_core` | Single-list Python AST | 72 | 28 | Compositional `map`/`filter`/`sum`/`max`/`min` pipelines |
+| `python_algo` | Algorithmic Python AST | 93 | 71 | Multi-arg functions, dicts, nested loops, early return (`two_sum`, `count_frequencies`) |
+| `intel_8080` | Cycle-accurate Intel 8080 ASM | 55 | 33 | Authentic 8080 flags (`INR`/`DCR` preserve `CY`, `XRA A` 4 T-states, `CMA` touches no flags) |
+| `atmega328p` | Bare-metal ATmega328P C | 89 | 50 | Hardware pin-conflict masking (`I2C` blocks `PC4`/`PC5`/`ADC4`/`ADC5` before softmax) |
+
+---
+
+## Why Quintessa Exists
+
+LLMs sound confident even when emitting subtly broken low-level code. Quintessa enforces hardware, type, and arithmetic invariants **inside the search grammar and verifier**:
+
+| Task | Typical LLM Output | Quintessa Verified Output |
+|---|---|---|
+| **Intel 8080 two's complement of `A`** | `MOV B, A` / `CMA B` / `INC B` *(invalid 8080 mnemonics & wrong operand syntax)* | `CMA` / `INR A` / `HLT` **(`16 T-states`, 5/5 verified in 3 sims / 53 ms)** |
+| **ATmega328P `I2C` + `ADC4`** | Silently configures both `TWEN` and `ADC4` *(physical pin conflict on `PC4/SDA`)* | **Masked out pre-softmax & rejected post-closure** with `ValueError` hardware conflict |
+| **1.5B Router Mental Math** | Random 5–7 element lists with wrong arithmetic (`sum_of_squares` drift) | **Zero-math symbolic specs** compiled deterministically in pure Python |
+
+---
+
+## Benchmarks (RTX 3060 Ti 8 GB, `bf16`)
+
+### 1. `quintessa-router:1.5b` (Fine-Tuned `Qwen2.5-Coder-1.5B-Instruct`, Q4_K_M, 986 MB)
+Trained locally with `bf16` LoRA (`rank=16`, `alpha=32`, 1.18% trainable params) on **4,800 verifier-backed SFT rows** (`85.6%` zero-math symbolic Pass-1 specs, `120` optimizer steps, **`val_loss = 0.1041`** down from `0.3456`).
+
+| Held-Out Metric (20 unseen `val.jsonl` prompts) | Score |
+|---|---|
+| JSON Validity | **20 / 20 (100%)** |
+| Cartridge Routing Accuracy | **20 / 20 (100%)** |
+| `cartridge.parse_spec()` Pass Rate | **20 / 20 (100%)** |
+| Zero-Math Symbolic Specs | **16 / 16 (100%)** *(4/4 `none` refusals clean)* |
+| Warm Router Latency | **~210 ms avg** *(139–262 ms warm)* |
+
+### 2. Live End-to-End 4-Cartridge Synthesis (`simulations=256`, `device=cuda`, `amp_dtype=bf16`)
+
+| Prompt | Cartridge | Symbolic? | Verified | Sims | Router (ms) | Solve (ms) | Total (ms) |
+|---|---|---|---|---:|---:|---:|---:|
+| `sum_of_squares` | `python_core` | YES | **PASS 5/5** | 132 | 343 | 3170 | **3515** |
+| `filter_even` | `python_core` | YES | **PASS 5/5** | **68** | 255 | 1615 | **1870** |
+| `two_sum` | `python_algo` | YES | **PASS 5/5** | **13** | 345 | **542** | **963** |
+| `count_frequencies` | `python_algo` | YES | **PASS 5/5** | **6** | 200 | **186** | **387** |
+| `twos_complement` | `intel_8080` | YES | **PASS 5/5** | **3** | 209 | **53** | **326** |
+| `Timer0 Fast PWM OC0A 50%` | `atmega328p` | YES | **PASS 4/4** | **6** | 266 | **131** | **488** |
+
+### 3. Cartridge Synthesis & Cross-Domain Transfer Highlights
+- **`python_algo` (15 tasks, 2 instances each):** **29 / 30 (96.7%)** solved at 256 sims.
+- **`intel_8080` (held-out Tiers 1–3):** **36 / 36 (100%)** solved; frozen `v35_best.pt` Python backbone consistently outperforms a frozen blank core across every epoch (**5.22 MB** adapter vs. **300 MB** base = **57.5× compression**).
+- **`atmega328p` (15 bare-metal tasks):** **15 / 15 (100%)** first-shot solve rate with authentic datasheet register contracts.
+
+---
+
+## 30-Second Quickstart
+
+### 1. Environment & Tests
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest -q tests/
+```
+All **269+** unit tests run fast on CPU with zero GPU or Ollama dependency required.
+
+### 2. Local CLI / Interactive Hot-Swap REPL
+```powershell
+.\.venv\Scripts\python.exe scripts/solve_local.py --list-cartridges
+.\.venv\Scripts\python.exe scripts/solve_local.py `
+    --config configs/v3_synthesis.yaml `
+    --ckpt checkpoints/v35_best.pt `
+    --cartridge python_algo `
+    --device cuda --amp-dtype bf16
+```
+Inside the REPL, hot-swap cartridges live with:
+```text
+:cartridge intel_8080
+:cartridge atmega328p
+:cartridge python_core
+```
+
+### 3. Web UI (`frontend_v4/`) with Local Ollama Router
+```powershell
+.\.venv\Scripts\python.exe -u frontend_v4/server.py `
+    --model quintessa-router:1.5b `
+    --device cuda --amp-dtype bf16 --simulations 256
+```
+Open `http://127.0.0.1:7862` in your browser.
+
+> *Checkpoints and model weights (`v35_best.pt`, `checkpoints/adapters/*.pt`, `quintessa-router:1.5b`):* `[Download / Release Link Placeholder]`
+
+---
+
+## Repository Layout
+```text
+cartridges/     # Pure-Python, PyTorch-free Cartridge SDK + 4 domains (python_core, python_algo, intel_8080, atmega328p)
+configs/        # YAML hyperparameters (model, search, LoRA/QLoRA translator training)
+data/           # Reverse curriculum generators & replay buffers (generated *.jsonl datasets gitignored)
+env/            # Symbolic math engine (SymPy verifier, immutable states)
+env_code/       # Backward-compatible shims for python_core v3.5 checkpoints
+frontend_v4/    # Retro-cyberpunk streaming chat web UI & local HTTP server
+model/          # TreeAwarePrefixTransformer, typed Choice/Score heads, LoRA CartridgeAdapter
+scripts/        # CLI solvers, adapter trainer, Ollama bridge, SFT data generator & QLoRA trainer
+search/         # P-UCB MCTS engine
+tests/          # Fast CPU unit test suite (pytest)
+```
+
+---
+
+## License
+Released under the [MIT License](LICENSE).

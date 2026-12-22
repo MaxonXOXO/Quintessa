@@ -51,11 +51,11 @@ _PY_CMP_OPS: dict[type[ast.cmpop], Any] = {
     ast.GtE: operator.ge,
 }
 _CORE_LIST_SUITE: tuple[list[int], ...] = (
+    [],
     [1, 2, 3, 4],
     [-3, -2, 0, 5],
     [-1, 3, -5],
-    [2, -4, 6, 1],
-    [],
+    [2, -4, 4, 1],
 )
 _CORE_NONEMPTY_SUITE: tuple[list[int], ...] = (
     [3, 1, 7, 2],
