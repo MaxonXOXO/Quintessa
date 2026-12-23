@@ -1,0 +1,9 @@
+{
+  "name": "arduino_project",
+  "version": "0.1.0",
+  "description": "Stateful, multi-turn Arduino sketch synthesis and delta-editing cartridge with strict pin-conflict hardware contracts.",
+  "vocab_size": 77,
+  "num_rules": 16,
+  "max_seq_len": 384,
+  "default_adapter_path": "checkpoints/adapters/arduino_project_v50.pt"
+}
