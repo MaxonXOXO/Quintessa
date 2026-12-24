@@ -1,0 +1,33 @@
+model:
+  vocab_size: 72
+  num_rules: 28
+  d_model: 768
+  n_heads: 12
+  n_layers: 14
+  d_ff: 3072
+  max_seq_len: 1024
+  max_depth: 32
+  dropout: 0.1
+
+training:
+  batch_size: 32
+  grad_accum_steps: 2
+  lr: 3.0e-4
+  min_lr: 3.0e-5
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  warmup_ratio: 0.05
+  score_loss_weight: 1.0
+  value_discount: 0.92
+  grad_clip: 1.0
+  amp_dtype: "bf16"
+  epochs: 20
+
+search:
+  num_simulations: 256
+  c_puct: 1.5
+  max_steps: 24
+
+curriculum:
+  tiers: [1, 2, 3]
