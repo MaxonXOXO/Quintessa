@@ -103,7 +103,7 @@ def _sample_spec_for_cartridge(
     if name == "python_core" and excluded_tasks and core_gen is not None and proc_core_gen is not None:
         for _ in range(15):
             if rng.random() < 0.6:
-                cand = core_gen.generate_problem(tier=tier, rng=rng)
+                cand = core_gen.generate_problem(tier=tier)
                 if cand.task_name not in excluded_tasks:
                     return cand
             else:
