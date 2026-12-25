@@ -373,3 +373,46 @@ def test_verify_rejects_competing_led_writers() -> None:
     assert res.solved is False
     assert res.error is not None
     assert "Competing writers to LED_PIN" in res.error
+
+
+def test_verify_tolerates_flipped_role_to_pin_assignments() -> None:
+    from cartridges.arduino_project import verify_project_state
+
+    st = ProjectState(
+        occupied_pins=(("D12", "US_TRIG"), ("D13", "US_ECHO")),
+        globals_ast=("const int TRIG_PIN = 12;", "const int ECHO_PIN = 13;"),
+        setup_stmts=("pinMode(TRIG_PIN, OUTPUT);", "pinMode(ECHO_PIN, INPUT);"),
+        loop_stmts=("long d = pulseIn(ECHO_PIN, HIGH, 30000UL);",),
+    )
+    res = verify_project_state(
+        st,
+        {
+            "requirements": {
+                "pin_assignments": {"US_TRIG": "D12", "US_ECHO": "D13"},
+                "preserve_pins": [("US_TRIG", "D12"), ("US_ECHO", "D13")],
+            }
+        },
+    )
+    assert res.solved is True, res.error
+
+
+def test_verify_accepts_serial_in_roles_when_serial_initialized() -> None:
+    from cartridges.arduino_project import verify_project_state
+
+    st_with_serial = ProjectState(
+        includes=("DHT.h",),
+        occupied_pins=(("D13", "LED_OUT"), ("D2", "DHT_DATA")),
+        globals_ast=("const int LED_PIN = 13;", "const int DHT_PIN = 2;", "DHT dht(DHT_PIN, DHT22);"),
+        setup_stmts=("pinMode(LED_PIN, OUTPUT);", "dht.begin();", "Serial.begin(9600);"),
+        loop_stmts=("float tempC = dht.readTemperature();", "Serial.println(tempC);"),
+    )
+    res_ok = verify_project_state(st_with_serial, {"requirements": {"roles": ["LED", "SERIAL", "DHT"]}})
+    assert res_ok.solved is True, res_ok.error
+
+    st_no_serial = ProjectState(
+        includes=("DHT.h",),
+        occupied_pins=(("D13", "LED_OUT"), ("D2", "DHT_DATA")),
+        setup_stmts=("pinMode(LED_PIN, OUTPUT);", "dht.begin();"),
+    )
+    res_fail = verify_project_state(st_no_serial, {"requirements": {"roles": ["LED", "SERIAL", "DHT"]}})
+    assert res_fail.solved is False
