@@ -129,6 +129,14 @@ def check_project_invariants(state: ProjectState) -> list[str]:
     return errors
 
 
+def _normalize_pin_role_pair(first: Any, second: Any, board: str) -> tuple[str, str]:
+    """Normalize a (pin, role) pair, tolerating flipped (role, pin) order from small routers."""
+    try:
+        return normalize_pin(first, board), str(second)
+    except ValueError:
+        return normalize_pin(second, board), str(first)
+
+
 def _extract_requirements(spec: Any) -> dict[str, Any]:
     if spec is None:
         return {}
@@ -170,7 +178,11 @@ def verify_project_state(
         checks.append((f"include:{header}", state.has_include(str(header))))
 
     for role in reqs.get("roles", ()) or ():
-        checks.append((f"role:{role}", state.has_role(str(role))))
+        role_str = str(role)
+        if role_str.upper() == "SERIAL":
+            checks.append(("role:SERIAL", state.has_setup("Serial.begin(")))
+        else:
+            checks.append((f"role:{role_str}", state.has_role(role_str)))
 
     pin_assignments = reqs.get("pin_assignments", {}) or {}
     if isinstance(pin_assignments, Mapping):
@@ -178,8 +190,8 @@ def verify_project_state(
     else:
         pa_items = pin_assignments
     for pin, role in pa_items:
-        canon = normalize_pin(pin, state.board)
-        checks.append((f"pin:{canon}={role}", state.occupied_map.get(canon) == str(role)))
+        canon, eff_role = _normalize_pin_role_pair(pin, role, state.board)
+        checks.append((f"pin:{canon}={eff_role}", state.occupied_map.get(canon) == eff_role))
 
     for needle in reqs.get("setup_contains", ()) or ():
         checks.append((f"setup:{needle}", state.has_setup(str(needle))))
@@ -193,8 +205,8 @@ def verify_project_state(
 
     # Preserve prior-turn occupied pins if specified
     for pin, role in (reqs.get("preserve_pins", ()) or ()):
-        canon = normalize_pin(pin, state.board)
-        checks.append((f"preserve:{canon}={role}", state.occupied_map.get(canon) == str(role)))
+        canon, eff_role = _normalize_pin_role_pair(pin, role, state.board)
+        checks.append((f"preserve:{canon}={eff_role}", state.occupied_map.get(canon) == eff_role))
 
     if not checks:
         passed, total, ratio, err_msg = 1, 1, 1.0, None
