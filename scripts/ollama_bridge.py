@@ -49,6 +49,43 @@ class ExtractedSpec:
     return_type: str | None = None
     reason: str | None = None
     raw_response: str = ""
+    reset_project: bool = False
+
+
+def format_session_context(project_state: Any | None) -> str:
+    """Format a compact (~20-30 token) multi-turn state header for Pass-1 routing."""
+    if project_state is None:
+        return ""
+    turn = int(getattr(project_state, "turn", 1))
+    board = str(getattr(project_state, "board", "arduino:avr:uno"))
+    occupied = getattr(project_state, "occupied_pins", ()) or ()
+    pins_str = ",".join(f"{p}:{r}" for p, r in occupied)
+    includes = getattr(project_state, "includes", ()) or ()
+    libs_str = ",".join(str(h) for h in includes)
+
+    has_tags: list[str] = []
+    if hasattr(project_state, "has_loop") and project_state.has_loop("lastBlinkMs"):
+        has_tags.append("LED_BLINK")
+    elif hasattr(project_state, "has_role") and project_state.has_role("LED_OUT"):
+        has_tags.append("LED")
+    if hasattr(project_state, "has_role") and project_state.has_role("LED_PWM"):
+        has_tags.append("PWM_LED")
+    if hasattr(project_state, "has_role") and project_state.has_role("BUTTON_IN"):
+        has_tags.append("BUTTON")
+    if hasattr(project_state, "has_setup") and project_state.has_setup("Serial.begin("):
+        has_tags.append("SERIAL")
+    if hasattr(project_state, "has_role") and project_state.has_role("DHT_DATA"):
+        has_tags.append("DHT")
+    if hasattr(project_state, "has_role") and project_state.has_role("US_ECHO"):
+        has_tags.append("ULTRASONIC")
+    if hasattr(project_state, "has_role") and project_state.has_role("POT_ADC"):
+        has_tags.append("POT")
+    if hasattr(project_state, "has_role") and project_state.has_role("SERVO_PWM"):
+        has_tags.append("SERVO")
+    if hasattr(project_state, "has_role") and project_state.has_role("BUZZER_OUT"):
+        has_tags.append("BUZZER")
+    has_str = ",".join(has_tags)
+    return f"[SESSION turn={turn} board={board} pins={{{pins_str}}} libs=[{libs_str}] has=[{has_str}]]"
 
 
 @dataclass(frozen=True)
@@ -62,7 +99,7 @@ class BridgeResult:
 
 
 def build_compact_extraction_system_prompt(cartridge_names: Sequence[str] | None = None) -> str:
-    """Compact ~140-token zero-math Pass-1 system prompt for Quintessa routers."""
+    """Compact zero-math Pass-1 system prompt for Quintessa 5-cartridge routers."""
     names = list(cartridge_names) if cartridge_names is not None else list_cartridges()
     carts = ", ".join(names)
     return (
@@ -73,9 +110,14 @@ def build_compact_extraction_system_prompt(cartridge_names: Sequence[str] | None
         '- python_algo: {"cartridge":"python_algo","spec":{"kind":"two_sum|is_sorted|contains_duplicate|remove_duplicates|count_frequencies|prefix_sums|second_largest|max_adjacent_diff|find_index|dot_product|merge_alternating|list_intersection|has_pair_with_sum|count_k|filter_k"},"fn_name":"...","arg_names":[...]}\n'
         '- intel_8080: {"cartridge":"intel_8080","spec":{"inputs":["A",...],"expr":{"A":"(-A) & 0xFF"}}}\n'
         '- atmega328p: {"cartridge":"atmega328p","io_spec":{"directives":[...]}}\n'
+        '- arduino_project: {"cartridge":"arduino_project","io_spec":{"board":"arduino:avr:uno","turn":1,"requirements":{...},"pin_overrides":{...},"features":[...]}}\n'
+        '- reset circuit: {"cartridge":"arduino_project","reset_project":true,"io_spec":{"board":"arduino:avr:uno","turn":1,"requirements":{},"features":[]}}\n'
         '- out-of-scope: {"cartridge":"none","reason":"..."}\n'
+        "DISAMBIGUATION: atmega328p = bare-metal AVR registers (DDRB/PORTB/TCCR0A/OCR0A/ADMUX/ADCSRA/TWBR/TWCR, raw Timer0 PWM/ADC/I2C init). "
+        "arduino_project = high-level Arduino .ino sketches (setup()/loop(), DHT.h/Servo.h/Wire.h/LiquidCrystal_I2C.h, non-blocking millis() blink, buttons, potentiometers, multi-turn 'now add'/'wire X to Y').\n"
+        "If the user explicitly asks to put a new component on an occupied pin, faithfully emit that pin in pin_overrides so the verifier reports the conflict.\n"
         "python_core/python_algo ONLY accept pure list[int] functions (no input()/print(), no top-level scripts or 'without functions', no scalar-only arithmetic like adding two numbers).\n"
-        "Use explicit io_spec ONLY if the user provided concrete I/O examples. Never write code."
+        "Use explicit io_spec ONLY if the user provided concrete I/O examples. Never write code or C++."
     )
 
 
@@ -334,11 +376,34 @@ def parse_extracted_spec(raw_text: str, valid_cartridges: Sequence[str]) -> Extr
             io_spec = {"directives": list(obj["directives"])}
         elif isinstance(obj.get("registers"), Mapping) and obj["registers"]:
             io_spec = {"registers": dict(obj["registers"])}
+    elif io_spec is None and cart == "arduino_project":
+        reset_flag = bool(obj.get("reset_project", False))
+        built: dict[str, Any] = {"board": str(obj.get("board", "arduino:avr:uno"))}
+        if "turn" in obj:
+            built["turn"] = int(obj["turn"])
+        if isinstance(obj.get("requirements"), Mapping):
+            built["requirements"] = dict(obj["requirements"])
+        if isinstance(obj.get("pin_overrides"), Mapping):
+            built["pin_overrides"] = dict(obj["pin_overrides"])
+        if isinstance(obj.get("features"), list):
+            built["features"] = list(obj["features"])
+        if "dht_type" in obj:
+            built["dht_type"] = str(obj["dht_type"])
+        if reset_flag or len(built) > 1:
+            io_spec = built
 
+    reset_project = bool(obj.get("reset_project", False))
     if cart == "atmega328p":
         if not isinstance(io_spec, Mapping) or not io_spec:
             raise ValueError(
                 "'io_spec' for atmega328p must be a non-empty register/directive dict object"
+            )
+    elif cart == "arduino_project":
+        if reset_project and not isinstance(io_spec, Mapping):
+            io_spec = {"board": "arduino:avr:uno", "turn": 1, "requirements": {}, "features": []}
+        elif not isinstance(io_spec, Mapping) or not io_spec:
+            raise ValueError(
+                "'io_spec' for arduino_project must be a non-empty dict object"
             )
     elif isinstance(io_spec, Mapping) and "spec" in io_spec and isinstance(io_spec["spec"], Mapping) and io_spec["spec"]:
         pass
@@ -371,6 +436,7 @@ def parse_extracted_spec(raw_text: str, valid_cartridges: Sequence[str]) -> Extr
         arg_types=arg_types,
         return_type=return_type,
         raw_response=raw_text,
+        reset_project=reset_project,
     )
 
 

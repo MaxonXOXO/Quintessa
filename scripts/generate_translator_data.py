@@ -18,6 +18,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from cartridges.arduino_project.cartridge import ArduinoProjectCartridge
+from cartridges.arduino_project.state import ProjectState
 from cartridges.atmega328p.cartridge import Atmega328pCartridge
 from cartridges.atmega328p.generator import AvrProblemGenerator
 from cartridges.intel_8080.cartridge import Intel8080Cartridge
@@ -31,11 +33,18 @@ from scripts.ollama_bridge import (
     ExtractedSpec,
     build_compact_extraction_system_prompt,
     build_narration_prompt,
+    format_session_context,
     parse_extracted_spec,
 )
 from scripts.solve_local import SolveReport
 
-ALL_CARTRIDGES: tuple[str, ...] = ("python_core", "python_algo", "intel_8080", "atmega328p")
+ALL_CARTRIDGES: tuple[str, ...] = (
+    "python_core",
+    "python_algo",
+    "intel_8080",
+    "atmega328p",
+    "arduino_project",
+)
 
 # -------------------- Prompt Paraphrase Banks --------------------
 
@@ -857,6 +866,284 @@ def _make_atmega328p_example(
     }
 
 
+def _make_arduino_project_example(
+    rng: random.Random,
+    sys_prompt: str,
+    ard_cart: ArduinoProjectCartridge,
+) -> dict[str, Any]:
+    """Generate a self-validated Turn 1/2/3, conflict, or reset arduino_project SFT row."""
+    t1_led_state = ProjectState(
+        board="arduino:avr:uno",
+        occupied_pins=(("D13", "LED_OUT"),),
+        globals_ast=("const int LED_PIN = 13;", "unsigned long lastBlinkMs = 0;", "bool ledState = false;"),
+        setup_stmts=("pinMode(LED_PIN, OUTPUT);",),
+        loop_stmts=("unsigned long nowMs = millis();\nif (nowMs - lastBlinkMs >= 500UL) { lastBlinkMs = nowMs; ledState = !ledState; digitalWrite(LED_PIN, ledState); }",),
+        turn=1,
+    )
+    t2_dht_state = t1_led_state.next_state(
+        includes=("DHT.h",),
+        add_pins=(("D2", "DHT_DATA"),),
+        add_globals=("const int DHT_PIN = 2;", "DHT dht(DHT_PIN, DHT22);"),
+        add_setup=("dht.begin();", "Serial.begin(9600);"),
+        add_loop=("float tempC = dht.readTemperature();",),
+        turn=2,
+    )
+    t1_pwm_state = ProjectState(
+        board="arduino:avr:uno",
+        occupied_pins=(("D9", "LED_PWM"),),
+        globals_ast=("const int LED_PWM_PIN = 9;",),
+        setup_stmts=("pinMode(LED_PWM_PIN, OUTPUT);",),
+        turn=1,
+    )
+    t2_pot_state = t1_pwm_state.next_state(
+        add_pins=(("A0", "POT_ADC"),),
+        add_globals=("const int POT_PIN = A0;",),
+        add_setup=("Serial.begin(9600);",),
+        add_loop=("int potRaw = analogRead(POT_PIN);",),
+        turn=2,
+    )
+
+    scenarios: list[tuple[ProjectState | None, tuple[str, ...], dict[str, Any]]] = [
+        # Turn 1: fresh Arduino sketches
+        (
+            None,
+            (
+                "Create an Arduino Uno sketch that blinks the LED on pin 13 non-blocking using millis().",
+                "Write an Arduino .ino setup()/loop() sketch to blink D13 LED with millis() (no delay).",
+                "Build a non-blocking Arduino Uno LED blinker on pin 13.",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 1,
+                    "requirements": {
+                        "roles": ["LED_OUT"],
+                        "pin_assignments": {"D13": "LED_OUT"},
+                        "loop_contains": ["millis()"],
+                        "nonblocking": True,
+                    },
+                    "pin_overrides": {"LED_OUT": "D13"},
+                    "features": ["LED", "BLINK_NONBLOCKING"],
+                },
+            },
+        ),
+        (
+            None,
+            (
+                "Create an Arduino Uno sketch with a push button using INPUT_PULLUP that controls an LED and opens Serial.",
+                "Write an Arduino .ino sketch connecting an INPUT_PULLUP button to an LED with Serial.begin(9600).",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 1,
+                    "requirements": {
+                        "roles": ["LED_OUT", "BUTTON_IN"],
+                        "setup_contains": ["Serial.begin(9600);", "INPUT_PULLUP"],
+                        "loop_contains": ["digitalRead(BUTTON_PIN)"],
+                    },
+                    "features": ["LED", "BUTTON", "SERIAL"],
+                },
+            },
+        ),
+        (
+            None,
+            (
+                "Create an Arduino Uno sketch for a PWM LED on pin 9.",
+                "Set up a dimmable LED on Arduino pin D9 in setup()/loop().",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 1,
+                    "requirements": {"roles": ["LED_PWM"], "pin_assignments": {"D9": "LED_PWM"}},
+                    "pin_overrides": {"LED_PWM": "D9"},
+                    "features": ["PWM_LED"],
+                },
+            },
+        ),
+        # Turn 2: follow-up delta edits with [SESSION ...] header
+        (
+            t1_led_state,
+            (
+                "now add a DHT22 sensor on pin 2 and initialize Serial.",
+                "Add a DHT22 using DHT.h on D2 and start Serial logging while keeping the LED on D13.",
+                "extend this sketch with a DHT22 temperature sensor on D2 and Serial.",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 2,
+                    "requirements": {
+                        "includes": ["DHT.h"],
+                        "roles": ["LED_OUT", "DHT_DATA"],
+                        "preserve_pins": [["D13", "LED_OUT"]],
+                        "pin_assignments": {"D2": "DHT_DATA"},
+                        "setup_contains": ["dht.begin();", "Serial.begin(9600);"],
+                        "loop_contains": ["dht.readTemperature()"],
+                        "nonblocking": True,
+                    },
+                    "pin_overrides": {"DHT_DATA": "D2"},
+                    "dht_type": "DHT22",
+                    "features": ["LED", "BLINK_NONBLOCKING", "DHT", "SERIAL"],
+                },
+            },
+        ),
+        (
+            t1_led_state,
+            (
+                "now add an HC-SR04 ultrasonic sensor and a servo using Servo.h.",
+                "Add an ultrasonic range sensor and servo motor, keeping the D13 LED intact.",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 2,
+                    "requirements": {
+                        "includes": ["Servo.h"],
+                        "roles": ["LED_OUT", "US_TRIG", "US_ECHO", "SERVO_PWM"],
+                        "preserve_pins": [["D13", "LED_OUT"]],
+                        "loop_contains": ["pulseIn(", "servo.write("],
+                    },
+                    "features": ["LED", "ULTRASONIC", "SERVO", "LINK_MAP"],
+                },
+            },
+        ),
+        (
+            t1_pwm_state,
+            (
+                "now add a potentiometer on A0 and start Serial.",
+                "Add an analog potentiometer on pin A0 and enable Serial.begin(9600).",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 2,
+                    "requirements": {
+                        "roles": ["LED_PWM", "POT_ADC"],
+                        "preserve_pins": [["D9", "LED_PWM"]],
+                        "setup_contains": ["Serial.begin(9600);"],
+                        "loop_contains": ["analogRead(POT_PIN);"],
+                    },
+                    "pin_overrides": {"POT_ADC": "A0"},
+                    "features": ["PWM_LED", "POT", "SERIAL"],
+                },
+            },
+        ),
+        # Turn 3: pronoun / wiring follow-ups
+        (
+            t2_dht_state,
+            (
+                "now wire the dht22 temperature reading to turn the led on above 28C and log to serial.",
+                "wire it to the led so it turns on when tempC >= 28 and print readings over Serial.",
+                "link the sensor threshold to the D13 LED and add Serial.println.",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 3,
+                    "requirements": {
+                        "includes": ["DHT.h"],
+                        "roles": ["LED_OUT", "DHT_DATA"],
+                        "preserve_pins": [["D13", "LED_OUT"], ["D2", "DHT_DATA"]],
+                        "loop_contains": ["// sensor threshold -> LED", "Serial.println(tempC);"],
+                        "nonblocking": True,
+                    },
+                    "features": ["LED", "DHT", "SERIAL", "LINK_THRESHOLD"],
+                },
+            },
+        ),
+        (
+            t2_pot_state,
+            (
+                "map it to the pwm led brightness and log the value to serial.",
+                "wire the potentiometer to control the D9 PWM LED and print potRaw.",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 3,
+                    "requirements": {
+                        "roles": ["LED_PWM", "POT_ADC"],
+                        "preserve_pins": [["D9", "LED_PWM"], ["A0", "POT_ADC"]],
+                        "loop_contains": ["analogWrite(LED_PWM_PIN, pwmVal);", "Serial.println(potRaw);"],
+                    },
+                    "features": ["PWM_LED", "POT", "SERIAL", "LINK_MAP"],
+                },
+            },
+        ),
+        # Pin-conflict prompt: faithfully emit conflicting pin so verifier reports it
+        (
+            t1_led_state,
+            (
+                "add a DHT22 sensor on pin 13.",
+                "put the DHT22 data line on D13.",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 2,
+                    "requirements": {
+                        "includes": ["DHT.h"],
+                        "roles": ["LED_OUT", "DHT_DATA"],
+                        "pin_assignments": {"D13": "DHT_DATA"},
+                    },
+                    "pin_overrides": {"DHT_DATA": "D13"},
+                    "dht_type": "DHT22",
+                    "features": ["DHT"],
+                },
+            },
+        ),
+        # Reset project prompt
+        (
+            t2_dht_state,
+            (
+                "start over with a new Arduino project.",
+                "reset the circuit and start fresh on Arduino Uno.",
+                "clear the current project so we can start a fresh Arduino sketch.",
+            ),
+            {
+                "cartridge": "arduino_project",
+                "reset_project": True,
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 1,
+                    "requirements": {},
+                    "features": [],
+                },
+            },
+        ),
+    ]
+
+    proj_state, phrasings, target_obj = rng.choice(scenarios)
+    prompt = rng.choice(phrasings)
+    user_content = f"{format_session_context(proj_state)}\nUser: {prompt}" if proj_state is not None else prompt
+    assistant_json = json.dumps(target_obj)
+
+    # Strict self-validation against both bridge and cartridge parsers
+    extracted = parse_extracted_spec(assistant_json, ALL_CARTRIDGES)
+    ard_cart.parse_spec(json.dumps(extracted.io_spec))
+
+    return {
+        "task_type": "pass1",
+        "cartridge": "arduino_project",
+        "messages": [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_content},
+            {"role": "assistant", "content": assistant_json},
+        ],
+    }
+
+
 def _make_oos_example(rng: random.Random, sys_prompt: str) -> dict[str, Any]:
     prompt, reason = rng.choice(_OOS_PROMPTS)
     target_obj = {"cartridge": "none", "reason": reason}
@@ -949,7 +1236,7 @@ def generate_translator_dataset(
     num_pass3: int = 400,
     seed: int = 42,
 ) -> list[dict[str, Any]]:
-    """Build a verified, shuffled SFT dataset covering all 4 cartridges + OOS + Pass 3."""
+    """Build a verified, shuffled SFT dataset covering all 5 cartridges + OOS + Pass 3."""
     rng = random.Random(seed)
     sys_prompt = build_compact_extraction_system_prompt(ALL_CARTRIDGES)
 
@@ -957,6 +1244,7 @@ def generate_translator_dataset(
     py_algo_cart = PythonAlgoCartridge()
     i8080_cart = Intel8080Cartridge()
     avr_cart = Atmega328pCartridge()
+    ard_cart = ArduinoProjectCartridge()
 
     code_gen = CodeProblemGenerator(seed=seed)
     algo_gen = AlgoProblemGenerator(seed=seed + 1, randomize_io=True)
@@ -968,6 +1256,7 @@ def generate_translator_dataset(
         rows.append(_make_python_algo_example(rng, sys_prompt, algo_gen, py_algo_cart))
         rows.append(_make_intel_8080_example(rng, sys_prompt, i8080_cart))
         rows.append(_make_atmega328p_example(rng, sys_prompt, avr_gen, avr_cart))
+        rows.append(_make_arduino_project_example(rng, sys_prompt, ard_cart))
     for _ in range(num_oos):
         rows.append(_make_oos_example(rng, sys_prompt))
     for _ in range(num_pass3):

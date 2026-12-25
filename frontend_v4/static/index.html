@@ -58,6 +58,25 @@
         </div>
       </section>
 
+      <!-- HARDWARE STATE BAR (shown for multi-turn arduino_project sessions) -->
+      <section id="hw-panel" class="hw-panel" hidden>
+        <div class="hw-panel-row">
+          <span class="hw-title">HARDWARE STATE</span>
+          <span id="hw-board" class="badge">arduino:avr:uno</span>
+          <span id="hw-turn" class="badge badge-stat">Turn 0</span>
+          <span id="hw-compile-badge" class="badge badge-stat" hidden></span>
+          <label class="hw-toggle" title="Run optional arduino-cli compile check">
+            <input id="hw-compile-toggle" type="checkbox" />
+            <span>arduino-cli</span>
+          </label>
+          <button id="btn-hw-reset" class="win-icon-btn" type="button">Reset Project</button>
+        </div>
+        <div class="hw-panel-meta">
+          <span id="hw-pins">Pins: none</span>
+          <span id="hw-libs">Libs: none</span>
+        </div>
+      </section>
+
       <!-- CONVERSATION VIEW -->
       <section id="chat-scroll" class="chat-scroll" aria-live="polite" hidden></section>
 
@@ -105,7 +124,7 @@
       <div class="status-right">
         <span id="active-cart-pill" class="footer-pill">python_core</span>
         <span id="model-pill" class="footer-model">gemma4:e4b-it-qat</span>
-        <span class="footer-ver">v4.2</span>
+        <span class="footer-ver">v5.1</span>
       </div>
     </footer>
   </div>
@@ -152,6 +171,10 @@
         <button class="cmd-item" type="button" data-prompt="Initialize ATmega328P for 100 kHz I2C and ADC channel 0 with AVcc reference">
           <span class="cmd-tag tag-algo">atmega328p</span>
           <span>I2C 100 kHz + ADC0 init (bare-metal C)</span>
+        </button>
+        <button class="cmd-item" type="button" data-prompt="Create an Arduino Uno sketch that blinks the LED on pin 13 non-blocking using millis()">
+          <span class="cmd-tag tag-core">arduino_project</span>
+          <span>Non-blocking LED blink on D13 (multi-turn .ino)</span>
         </button>
         <button class="cmd-item" type="button" data-prompt="Write a SQL query to count active users">
           <span class="cmd-tag tag-oos">out-of-scope</span>

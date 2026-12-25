@@ -755,3 +755,37 @@ kbd {
   color: var(--text-muted);
 }
 .mt-12 { margin-top: 10px; }
+
+/* v5.1 Hardware State Bar */
+.hw-panel {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto 8px;
+  padding: 8px 12px;
+  border: 1px solid rgba(168, 85, 247, 0.35);
+  border-radius: 8px;
+  background: rgba(18, 12, 30, 0.82);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hw-panel-row, .hw-panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.hw-title {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #c084fc;
+}
+.hw-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #cbd5e1;
+  cursor: pointer;
+}

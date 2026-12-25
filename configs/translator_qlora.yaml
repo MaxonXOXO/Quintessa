@@ -2,7 +2,7 @@
 
 model:
   base_model: "Qwen/Qwen2.5-Coder-1.5B-Instruct"
-  max_seq_len: 608
+  max_seq_len: 896
   load_in_4bit: false          # false = native bf16 LoRA (ideal for RTX 3060 Ti on Windows); true = 4-bit QLoRA (Colab T4)
   gradient_checkpointing: true
 
@@ -42,5 +42,5 @@ data:
 export:
   adapter_dir: "checkpoints/translator_lora"
   merged_dir: "checkpoints/translator_merged"
-  ollama_model_name: "quintessa-router:1.5b"
+  ollama_model_name: "quintessa-router:v5"
   modelfile_path: "checkpoints/Modelfile.quintessa-router"

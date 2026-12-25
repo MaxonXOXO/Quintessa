@@ -35,9 +35,15 @@ from scripts.ollama_bridge import (
     build_extraction_system_prompt,
     build_narration_prompt,
     build_retry_hint,
+    format_session_context,
     parse_extracted_spec,
 )
 from scripts.solve_local import LocalSolver, SolveReport
+from scripts.web_server import (
+    ArduinoSessionStore,
+    serialize_project_state,
+    solve_arduino_session_turn,
+)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -142,6 +148,7 @@ class QuintessaV4App:
             else self.ollama_url + "/api/chat"
         )
         self._stream_fn = stream_fn if stream_fn is not None else _default_stream
+        self.sessions = ArduinoSessionStore()
         self.lock = threading.Lock()
 
     def _stream_llm_pass(
@@ -173,7 +180,13 @@ class QuintessaV4App:
                     yield ({"type": "content", "pass": pass_num, "delta": content_delta}, None)
         yield ({"type": "pass_end", "pass": pass_num}, "".join(content_parts))
 
-    def stream_prompt(self, user_prompt: str) -> Iterator[dict[str, Any]]:
+    def stream_prompt(
+        self,
+        user_prompt: str,
+        *,
+        session_id: str = "default",
+        compile_check: bool = False,
+    ) -> Iterator[dict[str, Any]]:
         """Execute 3-pass neuro-symbolic turn as structured SSE events."""
         t0 = time.perf_counter()
         available = list_cartridges()
@@ -181,9 +194,15 @@ class QuintessaV4App:
             sys_prompt = build_compact_extraction_system_prompt(available)
         else:
             sys_prompt = build_extraction_system_prompt(available)
+        active_proj = self.sessions.get(session_id)
+        routed_user_msg = (
+            f"{format_session_context(active_proj)}\nUser: {user_prompt}"
+            if active_proj is not None
+            else user_prompt
+        )
         messages = [
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": routed_user_msg},
         ]
 
         yield {"type": "status", "text": f"{self.model} is extracting spec..."}
@@ -272,6 +291,65 @@ class QuintessaV4App:
             "swap_ms": round(swap_ms, 2),
         }
         yield {"type": "status", "text": f"Running MCTS verification on {swapped_name}..."}
+
+        if spec.cartridge == "arduino_project":
+            yield {"type": "status", "text": f"Running stateful arduino_project turn (session={session_id})..."}
+            try:
+                turn_res, _new_state = solve_arduino_session_turn(
+                    self.solver,
+                    self.sessions,
+                    session_id,
+                    spec.io_spec,
+                    reset_project=spec.reset_project,
+                    compile_check=compile_check,
+                )
+            except (ValueError, KeyError, TypeError) as exc:
+                yield {"type": "error", "error": f"Invalid spec: {exc}"}
+                yield {"type": "done", "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+                return
+
+            yield {
+                "type": "project_state",
+                "project_state": turn_res["project_state"],
+            }
+            report = SolveReport(
+                solved=bool(turn_res["solved"]),
+                code=turn_res["code"],
+                passed=int(turn_res["passed"]),
+                total=int(turn_res["total"]),
+                simulations=int(turn_res["sims"]),
+                latency_ms=float(turn_res["latency_ms"]),
+                error=turn_res["error"],
+            )
+            yield {
+                "type": "result",
+                "report": {
+                    "cartridge": swapped_name,
+                    "solved": report.solved,
+                    "code": report.code,
+                    "passed": report.passed,
+                    "total": report.total,
+                    "simulations": report.simulations,
+                    "latency_ms": round(report.latency_ms, 1),
+                    "swap_ms": round(swap_ms, 2),
+                    "t_states": None,
+                    "error": report.error,
+                    "project_state": turn_res["project_state"],
+                },
+            }
+            yield {"type": "status", "text": "Explaining verified result..."}
+            narr_msgs = build_narration_prompt(user_prompt, spec, report, swap_ms)
+            try:
+                for ev, _ in self._stream_llm_pass(narr_msgs, pass_num=3, emit_content=True):
+                    if ev["type"] != "pass_end":
+                        yield ev
+            except Exception as exc:
+                yield {"type": "content", "pass": 3, "delta": f"(Narration unavailable: {exc})"}
+            yield {
+                "type": "done",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            }
+            return
 
         if spec.cartridge == "python_algo" and (spec.arg_types or spec.return_type):
             raw_io_json = json.dumps(
@@ -423,12 +501,23 @@ def _make_handler(app: QuintessaV4App) -> type[BaseHTTPRequestHandler]:
                     return
                 self._send_file(candidate)
                 return
+            if path.startswith("/api/session/"):
+                session_id = path[len("/api/session/"):].strip()
+                if not session_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing session_id"})
+                    return
+                proj = app.sessions.get(session_id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "project_state": serialize_project_state(session_id, proj)},
+                )
+                return
             if path == "/api/status":
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
-                        "version": "v4.2",
+                        "version": "v5.1",
                         "model": app.model,
                         "ollama": _check_ollama(app.ollama_url, app.model),
                         "active_cartridge": app.solver.cartridge.manifest.name,
@@ -454,6 +543,24 @@ def _make_handler(app: QuintessaV4App) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
+            if path == "/api/session/reset":
+                try:
+                    body = self._read_json()
+                    session_id = str(body.get("session_id", "default")).strip() or "default"
+                    existed = app.sessions.reset(session_id)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "session_id": session_id,
+                            "reset": existed,
+                            "project_state": serialize_project_state(session_id, None),
+                        },
+                    )
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
             if path == "/api/chat/stream":
                 try:
                     body = self._read_json()
@@ -464,6 +571,8 @@ def _make_handler(app: QuintessaV4App) -> type[BaseHTTPRequestHandler]:
                 if not message:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Empty message"})
                     return
+                session_id = str(body.get("session_id", "default")).strip() or "default"
+                compile_check = bool(body.get("compile_check", False))
 
                 self.close_connection = True
                 self.send_response(HTTPStatus.OK)
@@ -478,7 +587,11 @@ def _make_handler(app: QuintessaV4App) -> type[BaseHTTPRequestHandler]:
 
                 try:
                     with app.lock:
-                        for ev in app.stream_prompt(message):
+                        for ev in app.stream_prompt(
+                            message,
+                            session_id=session_id,
+                            compile_check=compile_check,
+                        ):
                             _emit(ev)
                 except (BrokenPipeError, ConnectionResetError):
                     return
@@ -495,10 +608,12 @@ def _make_handler(app: QuintessaV4App) -> type[BaseHTTPRequestHandler]:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Quintessa v4.2 Chatbot Web UI")
+    p = argparse.ArgumentParser(description="Quintessa v5.1 Chatbot Web UI")
     p.add_argument("--config", type=Path, default=Path("configs/v3_synthesis.yaml"))
     p.add_argument("--base-ckpt", type=Path, default=Path("checkpoints/v35_best.pt"))
-    p.add_argument("--model", type=str, default="gemma4:e4b-it-qat")
+    p.add_argument("--adapter-prefix", type=str, default=None)
+    p.add_argument("--adapter-dir", type=Path, default=None)
+    p.add_argument("--ollama-model", "--model", dest="model", type=str, default="quintessa-router:1.5b")
     p.add_argument("--ollama-url", type=str, default="http://localhost:11434")
     p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     p.add_argument("--amp-dtype", choices=("auto", "bf16", "fp16", "none"), default="bf16")
@@ -522,6 +637,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         prior_temp=args.prior_temp,
         min_prior_prob=args.min_prior_prob,
         cartridge="python_core",
+        adapter_prefix=args.adapter_prefix,
+        adapter_dir=args.adapter_dir,
     )
     app = QuintessaV4App(
         solver=solver,

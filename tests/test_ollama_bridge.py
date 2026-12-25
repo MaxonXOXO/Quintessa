@@ -369,6 +369,63 @@ def test_bridge_handles_invalid_spec_value_error_gracefully() -> None:
     assert any("[Error] Invalid spec:" in line for line in outputs)
 
 
+def test_format_session_context_and_arduino_project_spec_parsing() -> None:
+    from cartridges.arduino_project.state import ProjectState
+    from scripts.ollama_bridge import (
+        build_compact_extraction_system_prompt,
+        format_session_context,
+        parse_extracted_spec,
+    )
+
+    state = ProjectState(
+        board="arduino:avr:uno",
+        includes=("DHT.h",),
+        occupied_pins=(("D13", "LED_OUT"), ("D2", "DHT_DATA")),
+        globals_ast=("const int LED_PIN = 13;", "unsigned long lastBlinkMs = 0;"),
+        setup_stmts=("pinMode(LED_PIN, OUTPUT);", "Serial.begin(9600);"),
+        loop_stmts=("unsigned long nowMs = millis();\nif (nowMs - lastBlinkMs >= 500UL) {}",),
+        turn=2,
+    )
+    hdr = format_session_context(state)
+    assert hdr.startswith("[SESSION turn=2 board=arduino:avr:uno")
+    assert "D13:LED_OUT" in hdr and "D2:DHT_DATA" in hdr
+    assert "libs=[DHT.h]" in hdr
+    assert "LED_BLINK" in hdr and "SERIAL" in hdr and "DHT" in hdr
+    assert format_session_context(None) == ""
+
+    prompt = build_compact_extraction_system_prompt(
+        ["python_core", "python_algo", "intel_8080", "atmega328p", "arduino_project"]
+    )
+    assert "atmega328p" in prompt and "arduino_project" in prompt
+    assert "DISAMBIGUATION" in prompt
+    assert "reset_project" in prompt
+
+    spec = parse_extracted_spec(
+        json.dumps(
+            {
+                "cartridge": "arduino_project",
+                "io_spec": {
+                    "board": "arduino:avr:uno",
+                    "turn": 2,
+                    "requirements": {"includes": ["DHT.h"]},
+                    "pin_overrides": {"DHT_DATA": "D2"},
+                },
+            }
+        ),
+        ["python_core", "atmega328p", "arduino_project"],
+    )
+    assert spec.cartridge == "arduino_project"
+    assert spec.reset_project is False
+    assert spec.io_spec["pin_overrides"] == {"DHT_DATA": "D2"}
+
+    reset_spec = parse_extracted_spec(
+        json.dumps({"cartridge": "arduino_project", "reset_project": True}),
+        ["arduino_project"],
+    )
+    assert reset_spec.cartridge == "arduino_project"
+    assert reset_spec.reset_project is True
+
+
 def test_pass1_sets_json_format_and_pass3_does_not() -> None:
     solver = _FakeSolver()
     payloads: list[dict] = []

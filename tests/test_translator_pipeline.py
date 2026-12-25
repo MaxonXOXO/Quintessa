@@ -63,7 +63,7 @@ def test_generate_translator_dataset_validates_all_cartridges(tmp_path: Path) ->
         num_pass3=10,
         seed=0,
     )
-    assert len(rows) == 84
+    assert len(rows) == 100
 
     counts = Counter((r["task_type"], r["cartridge"]) for r in rows)
     for cart_name in ALL_CARTRIDGES:
@@ -118,6 +118,12 @@ def test_generate_translator_dataset_validates_all_cartridges(tmp_path: Path) ->
             assert "directives" in spec.io_spec
             parsed = avr.parse_spec(json.dumps(spec.io_spec))
             assert len(parsed.constraints) >= 1
+        elif spec.cartridge == "arduino_project":
+            from cartridges.arduino_project.cartridge import ArduinoProjectCartridge
+
+            ard_cart = ArduinoProjectCartridge()
+            parsed_ard = ard_cart.parse_spec(json.dumps(spec.io_spec))
+            assert parsed_ard.board == "arduino:avr:uno"
 
     # Verify JSONL writer round-trip
     out_file = write_jsonl(rows[:5], tmp_path / "sample.jsonl")
@@ -128,11 +134,11 @@ def test_generate_translator_dataset_validates_all_cartridges(tmp_path: Path) ->
 def test_translator_config_and_cli_overrides() -> None:
     cfg = TranslatorTrainConfig.from_yaml("configs/translator_qlora.yaml")
     assert cfg.base_model == "Qwen/Qwen2.5-Coder-1.5B-Instruct"
-    assert cfg.max_seq_len == 608
+    assert cfg.max_seq_len == 896
     assert cfg.load_in_4bit is False
     assert cfg.lora_rank == 16
     assert cfg.lora_alpha == 32
-    assert cfg.ollama_model_name == "quintessa-router:1.5b"
+    assert cfg.ollama_model_name == "quintessa-router:v5"
 
     args = parse_args(["--load-in-4bit", "--epochs", "5", "--rank", "32", "--lr", "1e-4"])
     updated = apply_cli_overrides(cfg, args)

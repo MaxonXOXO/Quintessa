@@ -109,6 +109,8 @@ class LocalSolver:
         cartridge: str | Cartridge = "python_core",
         raw_names: bool = False,
         adapter_path: str | Path | None = None,
+        adapter_prefix: str | None = None,
+        adapter_dir: str | Path | None = None,
     ) -> None:
         self.cartridge: Cartridge = (
             load_cartridge(cartridge) if isinstance(cartridge, str) else cartridge
@@ -118,6 +120,22 @@ class LocalSolver:
         self._adapter_cache: dict[tuple[str, str | None], Any] = {}
         self._is_adapter_cache: dict[str, bool] = {}
         self._active_swap_key: tuple[str, str | None] | None = None
+
+        cfg_name = Path(config_path).name.lower()
+        ckpt_name = Path(ckpt_path).name.lower()
+        if adapter_prefix is None and ("v5_multidomain" in cfg_name or ckpt_name == "v5_core.pt"):
+            self.adapter_prefix: str | None = "v5_"
+        else:
+            self.adapter_prefix = adapter_prefix if adapter_prefix else None
+
+        if adapter_dir is not None:
+            self.adapter_dir: Path | None = Path(adapter_dir)
+        elif self.adapter_prefix is not None:
+            sibling = Path(ckpt_path).parent / "adapters"
+            self.adapter_dir = sibling if sibling.is_dir() else Path("checkpoints/adapters")
+        else:
+            self.adapter_dir = None
+
         self.model_cfg = ModelConfig.from_yaml(config_path)
         base = SearchConfig.from_yaml(config_path)
         self.search_cfg = replace(
@@ -144,6 +162,18 @@ class LocalSolver:
     ) -> str | None:
         if adapter_path is not None:
             return str(Path(adapter_path))
+        if self.adapter_prefix is not None:
+            base_dir = self.adapter_dir or Path("checkpoints/adapters")
+            candidate = base_dir / f"{self.adapter_prefix}{cart.manifest.name}.pt"
+            key = str(candidate)
+            is_adapter = self._is_adapter_cache.get(key)
+            if is_adapter is None:
+                is_adapter = is_adapter_checkpoint(candidate)
+                self._is_adapter_cache[key] = is_adapter
+            if is_adapter:
+                return key
+            # Never fall back to legacy 30M manifest adapters when adapter_prefix is active.
+            return None
         default_path = cart.manifest.default_adapter_path
         if default_path is not None:
             key = str(Path(default_path))

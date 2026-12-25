@@ -10,6 +10,14 @@
   const activeCartPill = document.getElementById("active-cart-pill");
   const modelPill = document.getElementById("model-pill");
   const cartridgeList = document.getElementById("cartridge-list");
+  const hwPanel = document.getElementById("hw-panel");
+  const hwBoard = document.getElementById("hw-board");
+  const hwTurn = document.getElementById("hw-turn");
+  const hwPins = document.getElementById("hw-pins");
+  const hwLibs = document.getElementById("hw-libs");
+  const hwCompileBadge = document.getElementById("hw-compile-badge");
+  const hwCompileToggle = document.getElementById("hw-compile-toggle");
+  const btnHwReset = document.getElementById("btn-hw-reset");
 
   const modals = {
     cartridges: document.getElementById("modal-cartridges"),
@@ -20,6 +28,70 @@
   let busy = false;
   let activeCartridge = "python_core";
   let cartridges = [];
+  let sessionId = (() => {
+    try {
+      const existing = sessionStorage.getItem("quintessa_session_id");
+      if (existing) return existing;
+      const created = "sess_" + Math.random().toString(36).slice(2, 10);
+      sessionStorage.setItem("quintessa_session_id", created);
+      return created;
+    } catch {
+      return "default";
+    }
+  })();
+
+  function renderProjectState(ps) {
+    if (!hwPanel || !ps) return;
+    const turn = Number(ps.turn || 0);
+    const pins = ps.occupied_pins || {};
+    const libs = ps.includes || [];
+    const pinEntries = Object.entries(pins);
+    if (turn === 0 && pinEntries.length === 0 && libs.length === 0) {
+      hwPanel.hidden = true;
+      return;
+    }
+    hwPanel.hidden = false;
+    hwBoard.textContent = ps.board || "arduino:avr:uno";
+    hwTurn.textContent = `Turn ${turn}`;
+    hwPins.innerHTML = pinEntries.length
+      ? pinEntries
+          .map(([p, r]) => `<span class="badge">${escapeHtml(p)} &rarr; ${escapeHtml(r)}</span>`)
+          .join(" ")
+      : "Pins: none";
+    hwLibs.textContent = libs.length ? `Libs: ${libs.join(", ")}` : "Libs: none";
+    if (ps.compiled === true) {
+      hwCompileBadge.hidden = false;
+      hwCompileBadge.className = "badge badge-ok";
+      hwCompileBadge.textContent = "VERIFIED";
+    } else if (ps.compiled === false) {
+      hwCompileBadge.hidden = false;
+      hwCompileBadge.className = "badge badge-fail";
+      hwCompileBadge.textContent = "FAIL";
+    } else if (hwCompileToggle && hwCompileToggle.checked) {
+      hwCompileBadge.hidden = false;
+      hwCompileBadge.className = "badge badge-stat";
+      hwCompileBadge.textContent = "SKIPPED (no arduino-cli)";
+    } else {
+      hwCompileBadge.hidden = true;
+    }
+  }
+
+  async function resetHardwareProject() {
+    try {
+      const resp = await fetch("/api/session/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        renderProjectState(data.project_state);
+        setStatus("Hardware project session reset.");
+      }
+    } catch {
+      setStatus("Failed to reset project session.", "err");
+    }
+  }
 
   function setStatus(text, kind = "ready") {
     statusText.textContent = text;
@@ -248,7 +320,11 @@
       const resp = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({
+          message: text,
+          session_id: sessionId,
+          compile_check: Boolean(hwCompileToggle && hwCompileToggle.checked),
+        }),
       });
       if (!resp.ok || !resp.body) {
         throw new Error(`Server returned HTTP ${resp.status}`);
@@ -292,8 +368,13 @@
             activeCartridge = ev.cartridge;
             activeCartPill.textContent = activeCartridge;
             renderCartridges();
+          } else if (ev.type === "project_state") {
+            renderProjectState(ev.project_state);
           } else if (ev.type === "result") {
             renderCodeCard(ui.codeSlot, ev.report);
+            if (ev.report.project_state) {
+              renderProjectState(ev.report.project_state);
+            }
             scrollToBottom();
           } else if (ev.type === "content") {
             ui.narration.hidden = false;
@@ -401,8 +482,17 @@
     resetToHero();
   });
 
+  if (btnHwReset) {
+    btnHwReset.addEventListener("click", resetHardwareProject);
+  }
   btnNewChat.addEventListener("click", resetToHero);
 
   refreshStatus();
+  fetch(`/api/session/${encodeURIComponent(sessionId)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (d && d.project_state) renderProjectState(d.project_state);
+    })
+    .catch(() => {});
   chatInput.focus();
 })();

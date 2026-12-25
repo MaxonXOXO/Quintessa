@@ -145,3 +145,57 @@ def test_web_server_endpoints_and_cors() -> None:
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=2)
+
+
+def test_arduino_session_store_and_reset_endpoints() -> None:
+    from cartridges.arduino_project.state import ProjectState
+    from scripts.web_server import ArduinoSessionStore, serialize_project_state
+
+    store = ArduinoSessionStore()
+    assert store.get("s1") is None
+    empty = serialize_project_state("s1", None)
+    assert empty["turn"] == 0 and empty["occupied_pins"] == {} and empty["includes"] == []
+
+    st = ProjectState(
+        board="arduino:avr:uno",
+        includes=("DHT.h",),
+        occupied_pins=(("D13", "LED_OUT"), ("D2", "DHT_DATA")),
+        turn=2,
+    )
+    store.set("s1", st)
+    ser = serialize_project_state("s1", store.get("s1"), compiled=None)
+    assert ser["turn"] == 2
+    assert ser["occupied_pins"] == {"D13": "LED_OUT", "D2": "DHT_DATA"}
+    assert ser["includes"] == ["DHT.h"]
+    assert ser["compiled"] is None
+
+    assert store.reset("s1") is True
+    assert store.reset("s1") is False
+    assert store.get("s1") is None
+
+
+def test_v5_adapter_prefix_resolution_ignores_legacy_defaults(tmp_path: Path) -> None:
+    from cartridges.registry import load_cartridge
+    from model.adapter import CartridgeAdapter, save_adapter
+    from scripts.solve_local import LocalSolver
+
+    # Build a fake v5 adapter dir containing only v5_arduino_project.pt
+    v5_dir = tmp_path / "adapters"
+    v5_dir.mkdir()
+    adapter = CartridgeAdapter(
+        vocab_size=77, num_rules=16, d_model=32, n_layers=1, d_ff=64, rank=4, alpha=8.0, cartridge_name="arduino_project"
+    )
+    save_adapter(adapter, v5_dir / "v5_arduino_project.pt")
+
+    dummy = object.__new__(LocalSolver)
+    dummy.adapter_prefix = "v5_"
+    dummy.adapter_dir = v5_dir
+    dummy._is_adapter_cache = {}
+
+    ard_cart = load_cartridge("arduino_project")
+    resolved = LocalSolver._resolve_adapter_path(dummy, ard_cart)
+    assert resolved == str(v5_dir / "v5_arduino_project.pt")
+
+    # Cartridge without a v5_ file must return None (NOT fall back to legacy 30M default_adapter_path)
+    avr_cart = load_cartridge("atmega328p")
+    assert LocalSolver._resolve_adapter_path(dummy, avr_cart) is None
