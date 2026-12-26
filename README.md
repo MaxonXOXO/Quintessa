@@ -3,10 +3,11 @@
 <h1>QUINTESSA</h1>
 
 <p>
-  <img alt="Version" src="https://img.shields.io/badge/version-v4.4-8b5cf6?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-271%20passed-22c55e?style=flat-square" />
-  <img alt="Cartridges" src="https://img.shields.io/badge/cartridges-4%20hot--swap-a855f7?style=flat-square" />
-  <img alt="Router" src="https://img.shields.io/badge/router-1.5B%20Q4__K__M%20(986%20MB)-06b6d4?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v5.2-8b5cf6?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-294%20passed-22c55e?style=flat-square" />
+  <img alt="Cartridges" src="https://img.shields.io/badge/cartridges-5%20hot--swap-a855f7?style=flat-square" />
+  <img alt="Backbone" src="https://img.shields.io/badge/core-100.8M%20multi--domain-7c3aed?style=flat-square" />
+  <img alt="Router" src="https://img.shields.io/badge/router-v5%20Q4__K__M%20(986%20MB)-06b6d4?style=flat-square" />
   <a href="https://huggingface.co/gautham-d/quintessa-v4-core"><img alt="HF Core Model" src="https://img.shields.io/badge/🤗%20Core-quintessa--v4--core-fbbf24?style=flat-square" /></a>
   <a href="https://huggingface.co/gautham-d/quintessa-router-1.5b"><img alt="HF Router Model" src="https://img.shields.io/badge/🤗%20Router-quintessa--router--1.5b-f59e0b?style=flat-square" /></a>
   <img alt="License" src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" />
@@ -55,6 +56,12 @@ flowchart LR
 | `python_algo` | Algorithmic Python AST | 93 | 71 | Multi-arg functions, dicts, nested loops, early return (`two_sum`, `count_frequencies`) |
 | `intel_8080` | Cycle-accurate Intel 8080 ASM | 67 | 33 | Authentic 8080 flags (`INR`/`DCR` preserve `CY`, `XRA A` 4 T-states, `CMA` touches no flags) |
 | `atmega328p` | Bare-metal ATmega328P C | 140 | 58 | Hardware pin-conflict masking (`I2C` blocks `PC4`/`PC5`/`ADC4`/`ADC5` before softmax) |
+| `arduino_project` | Stateful multi-turn Arduino `.ino` | 77 | 16 | Evolving `ProjectState` across turns, pin-conflict protection, single-writer `LED_PIN` ownership, optional `arduino-cli` compile check |
+
+### What's New in v5.0 – v5.2
+- **v5.0 (~100.8M Multi-Domain Backbone):** `configs/v5_multidomain.yaml` (`d_model=768`, `d_ff=3072`, `n_layers=14`, `n_heads=12`, `max_seq_len=1024` — **`100,829,184`** shared backbone params, **`100,884,480`** total incl. default `token_emb`). Pretrained across all 5 cartridges with isolated per-cartridge `CartridgeHeadPack`s (`scripts/generate_multidomain_data.py` + `scripts/train_multidomain_core.py`) and exported cleanly to `v5_core.pt` + `adapters/v5_<cartridge>.pt`.
+- **v5.1 (Stateful Multi-Turn Web UI + `quintessa-router:v5`):** Thread-safe `ArduinoSessionStore` (`GET /api/session/<id>`, `POST /api/session/reset`), live **Hardware State** panel (Turn counter, occupied pin badges, mounted libraries, `arduino-cli` toggle, Reset Project), safe `--adapter-prefix v5_` isolation, compact `[SESSION ...]` routing header, and `quintessa-router:v5` (`986 MB` Q4_K_M, `5,800` self-validated 5-cartridge SFT rows, `max_seq_len: 896`).
+- **v5.2 (Cartridge-Agnostic RLVR Trainer):** `scripts/train_adapter_rlvr.py` keeps `v5_core.pt` bit-for-bit frozen (SHA-256 verified every iteration), supports unlabeled `--discovery-tasks` (zero teacher ASTs), masks value-only negative samples out of policy loss, and checkpoints atomically with `--resume`.
 
 ---
 
@@ -109,7 +116,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m pytest -q tests/
 ```
-All **269+** unit tests run fast on CPU with zero GPU or Ollama dependency required.
+All **294** unit tests run fast on CPU with zero GPU or Ollama dependency required.
 
 ### 2. Local CLI / Interactive Hot-Swap REPL
 ```powershell
@@ -127,13 +134,16 @@ Inside the REPL, hot-swap cartridges live with:
 :cartridge python_core
 ```
 
-### 3. Web UI (`frontend_v4/`) with Local Ollama Router
+### 3. Web UI (`frontend_v4/`) with Full v5.0 Stack & `quintessa-router:v5`
 ```powershell
 .\.venv\Scripts\python.exe -u frontend_v4/server.py `
-    --model quintessa-router:1.5b `
+    --config configs/v5_multidomain.yaml `
+    --base-ckpt checkpoints/v5_core.pt `
+    --adapter-prefix v5_ `
+    --ollama-model quintessa-router:v5 `
     --device cuda --amp-dtype bf16 --simulations 256
 ```
-Open `http://127.0.0.1:7862` in your browser.
+Open `http://127.0.0.1:7862` in your browser. *(To run the legacy 30M v4.4 stack, use `--config configs/v3_synthesis.yaml --base-ckpt checkpoints/v35_best.pt --ollama-model quintessa-router:1.5b`.)*
 
 > *Checkpoints and model weights (`v35_best.pt`, `checkpoints/adapters/*.pt`, `quintessa-router:1.5b`):* `[Download / Release Link Placeholder]`
 
