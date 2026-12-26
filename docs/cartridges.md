@@ -21,12 +21,16 @@ Values below come directly from each cartridge's `manifest.json` (verified via `
 | `python_algo` | `1.0.0` | 93 | 71 | 384 | `checkpoints/adapters/python_algo_v42.pt` | Multi-arg algorithmic Python AST (`list[int]`, `int`, `bool`, `dict[int, int]`, nested loops, early return). |
 | `intel_8080` | `1.0.0` | 67 | 33 | 384 | `checkpoints/adapters/intel_8080.pt` | Cycle-accurate Intel 8080 8-bit assembly with authentic flags (zero Z80 bleed). Pure-Python 8080 emulator. |
 | `atmega328p` | `1.0.0` | 140 | 58 | 384 | `checkpoints/adapters/atmega328p_v43.pt` | Bare-metal ATmega328P register initialization with hardware pin-multiplexing conflict masks & peripheral simulator. |
+| `arduino_project` | `0.1.0` | 77 | 16 | 384 | `checkpoints/adapters/arduino_project_v50.pt` | Stateful multi-turn Arduino `.ino` synthesis & delta-editing with pin-conflict contracts, single-writer `LED_PIN` ownership, and optional `arduino-cli` compile check. |
+
+> **v5.0 Multi-Domain Core:** When launched with `--config configs/v5_multidomain.yaml --base-ckpt checkpoints/v5_core.pt --adapter-prefix v5_`, `LocalSolver` resolves `checkpoints/adapters/v5_<cartridge>.pt` across all 5 cartridges and never falls back to legacy 30M `manifest.json` paths.
 
 ### Highlights of Each Domain
 - **`python_core`:** The original v3.5 synthesis domain and the training domain for the shared frozen backbone.
 - **`python_algo`:** Scales the AST grammar to 71 rules for classic algorithmic tasks (`two_sum`, `count_frequencies`, `prefix_sums`, `second_largest`, etc.). Benchmark: **29 / 30 (96.7%)** solved at 256 sims.
 - **`intel_8080`:** Enforces authentic 8080 semantics (`INR`/`DCR` preserve `CY`, `XRA A` is 4 T-states, `CMA` touches no flags). Includes an AST-whitelisted symbolic spec compiler (`compile_8080_symbolic_spec`) for exact 8-bit arithmetic. Benchmark: **36 / 36 (100%)** held-out Tiers 1–3.
 - **`atmega328p`:** Encodes datasheet register contracts and masks physical pin conflicts (e.g., `I2C` blocks `PC4`/`PC5`/`ADC4`/`ADC5`) **before softmax**. Benchmark: **15 / 15 (100%)** first-shot solve rate.
+- **`arduino_project`:** Evolves an immutable `ProjectState` ("Semantic KV-Cache") across turns on `arduino:avr:uno` (`D2`–`D13`, `A0`–`A5`, PWM/I2C/SPI). Enforces zero pin conflicts across turns, strips prior autonomous blink/fade blocks when linking rules take ownership of `LED_PIN`, tolerates flipped `{ROLE: PIN}` router maps and `"SERIAL"` in `requirements.roles`, and supports optional `arduino-cli` `compile_check=True` (gracefully returning `compiled=None` when not installed).
 
 ---
 
