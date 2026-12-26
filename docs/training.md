@@ -152,3 +152,58 @@ Use `--max-steps <N>` for quick smoke runs, `--resume <dir>` to continue from an
 ### Windows & Ollama Export Gotchas (Already Handled in Script)
 1. **`liger-kernels` / `triton` on Windows:** `transformers` v5 may try to import Linux-only `triton`. The script passes `use_kernels=False` so native PyTorch SDPA/CUDA kernels run cleanly.
 2. **`rope_theta` mismatch in Ollama:** `transformers` v5 nests `rope_theta` inside `rope_parameters` and renames `torch_dtype` → `dtype`. The export step injects top-level `rope_theta` and `torch_dtype` into `config.json` so Ollama loads RoPE correctly.
+
+---
+
+## 5. Quintessa v5.0 (~100.8M Multi-Domain Backbone) Pretraining
+
+`configs/v5_multidomain.yaml` scales the shared `TreeAwarePrefixTransformer` backbone to `d_model=768`, `d_ff=3072`, `n_layers=14`, `n_heads=12`, `max_seq_len=1024` (**`100,829,184`** shared backbone params; **`100,884,480`** total incl. default `token_emb`).
+
+```powershell
+# 1. Generate 5-cartridge JSONL shards locally on CPU (zero PyTorch / GPU burn)
+.\.venv\Scripts\python.exe -u scripts/generate_multidomain_data.py `
+    --out-dir data/v5_multidomain `
+    --problems-per-cartridge 2000 `
+    --exclude-python-core-tasks "sum_of_squares,clamp_nonnegative,even_index_sum" `
+    --exclude-python-algo-tasks "has_pair_with_sum,filter_greater_than_k" `
+    --seed 42
+```
+
+```bash
+# 2. Co-train shared backbone + isolated per-cartridge CartridgeHeadPacks on Colab (L4/G4)
+python -u scripts/train_multidomain_core.py \
+    --config configs/v5_multidomain.yaml \
+    --data-dir data/v5_multidomain \
+    --ckpt-dir checkpoints/v5_run \
+    --epochs 20 --batch-size 32 --grad-accum-steps 2 \
+    --device cuda --amp-dtype bf16
+```
+
+Outputs atomically: `latest.pt`, `best.pt`, frozen-ready `v5_core.pt`, and per-cartridge `adapters/v5_<cartridge>.pt` (exact identity zero-init LoRA adapters directly loadable by `LocalSolver --adapter-prefix v5_`).
+
+---
+
+## 6. Quintessa v5.2 Cartridge-Agnostic RLVR Adapter Trainer
+
+`scripts/train_adapter_rlvr.py` keeps `v5_core.pt` bit-for-bit frozen (SHA-256 verified every iteration) and runs MCTS exploration + prioritized replay strictly on a `CartridgeAdapter`:
+
+```bash
+python -u scripts/train_adapter_rlvr.py \
+    --config configs/v5_multidomain.yaml \
+    --base-ckpt checkpoints/v5_core.pt \
+    --cartridge python_algo \
+    --init-adapter checkpoints/adapters/v5_python_algo.pt \
+    --out-adapter checkpoints/adapters/v5_python_algo_rlvr.pt \
+    --work-dir checkpoints/rlvr_python_algo_v5 \
+    --iterations 8 --problems-per-iter 40 --simulations 512 --mcts-batch-size 16 \
+    --prior-temp 1.6 --min-prior-prob 0.03 --c-puct 2.6 \
+    --dirichlet-epsilon 0.35 --rollout-depth 8 --rollout-temp 1.1 \
+    --train-epochs-per-iter 3 --lr 3e-4 --label-smoothing 0.05 \
+    --novel-weight 3.0 --neg-ratio 0.25 \
+    --discovery-tasks "has_pair_with_sum,filter_greater_than_k" \
+    --device cuda --amp-dtype bf16 --seed 42
+```
+
+- Unlabeled `--discovery-tasks` are stripped of `reference_code` / `reference_actions` (zero teacher ASTs).
+- Failed/partial states enter a value-only negative buffer (`policy_enabled=False`, completely masked out of policy loss).
+- On a local RTX 3060 Ti, 1 iteration with `40 problems × 512 sims × rollout_depth=8` took **`1043.8s`** (~17.4 min), so full 8-iteration sweeps are recommended on Colab L4 (or with reduced `--rollout-depth` / `--simulations`).
